@@ -28,11 +28,12 @@ LIFECYCLE
   post-commit   adds the parts trees of the pointers the commit added or
                 changed to the local container (one container commit).
   pre-push      before a branch goes out: makes sure every pointer in the
-                pushed commits has its tree in the container, fetches the
-                remote container, merges it in if it moved (union, never a
-                conflict), and pushes the container. Only then does the branch
-                go - so a remote never has a pointer without its tree. If the
-                container cannot be pushed, the branch push is stopped.
+                pushed commits has its tree in the container, then pushes the
+                container. Only when that push is rejected (the remote
+                container moved) does it fetch, merge (union, never a
+                conflict) and push again. Only then does the branch go - so a
+                remote never has a pointer without its tree. If the container
+                cannot be pushed, the branch push is stopped.
   fetch         +refs/zippy/parts:refs/zippy-remotes/<remote>/parts (set up per
                 repository by zippy_setup.py). Fetching never overwrites the
                 local container; pre-push merges the two.
@@ -66,7 +67,7 @@ SYNC_ENV = "ZIPPY_PARTS_SYNC"         # set while the container itself is being 
 MAX_POINTER_BYTES = 1 << 20          # a pointer is a few KB; never read assets to find out
 PUSH_ATTEMPTS = 3
 ZERO = re.compile(r"0+")
-# What git says when the remote ref moved after we read it: worth another round.
+# What git says when the remote ref moved, or we are behind it: fetch, merge, retry.
 RACE = re.compile(r"non-fast-forward|fetch first|stale info|cannot lock ref|failed to update ref")
 
 
@@ -290,47 +291,55 @@ def _git(*args, env=None, check=True) -> subprocess.CompletedProcess:
                           env={**os.environ, **(env or {})})
 
 
-def _remote_container(remote: str) -> Optional[str]:
-    out = _git("ls-remote", remote, REF).stdout.split()
-    return out[0] if out else None
-
-
 def sync(repo, remote: str) -> None:
-    """Merge the remote container into the local one and push the result."""
+    """
+    Push the local container; only when the remote one moved (the push is
+    rejected), fetch it, merge it in (union, never a conflict) and push again.
+    Most pushes are therefore one round trip: no ls-remote, no fetch.
+    """
     track = tracking_ref(remote)
     for attempt in range(1, PUSH_ATTEMPTS + 1):
-        theirs = _remote_container(remote)
-        if theirs and theirs not in repo:
-            _git("fetch", "--quiet", "--no-tags", remote, f"+{REF}:{track}")
-        elif theirs:
-            repo.references.create(track, pygit2.Oid(hex=theirs), force=True)
         mine = _commit_at(repo, REF)
         if mine is None:
-            if theirs:
-                _set_ref(repo, pygit2.Oid(hex=theirs))
             return                                   # nothing of ours to publish
-        if theirs:
-            t = pygit2.Oid(hex=theirs)
-            if t == mine.id or repo.descendant_of(t, mine.id):
-                _set_ref(repo, t)                    # remote already has all of ours
-                return
-            if not repo.descendant_of(mine.id, t):
-                merged = union(repo, mine.tree, repo[t].tree)
-                sig = _signature(repo)
-                c = repo.create_commit(None, sig, sig, "zippy parts: merge remote container\n",
-                                       merged, [mine.id, t])
-                _set_ref(repo, c)
-                log(f"merged the remote container into {REF}")
-        push = _git("push", "--quiet", remote, f"{REF}:{REF}", env={SYNC_ENV: "1"}, check=False)
+        # Not sparse. git's default (pack.useSparse, since 2.27) treats an object
+        # as already on the remote only if the remote has it at the same path.
+        # Here a document's unchanged parts move to a new path with every
+        # version (ab/cd/<new tree oid>/...), so a sparse push re-sends all of
+        # them - 3 MB instead of 8.7 KB for a one-character edit of a document
+        # with images. The full walk costs ~1 s per 100k parts trees.
+        push = _git("-c", "pack.useSparse=false", "push", "--quiet", remote, f"{REF}:{REF}",
+                    env={SYNC_ENV: "1"}, check=False)
         if push.returncode == 0:
-            repo.references.create(track, repo.references[REF].target, force=True)
+            repo.references.create(track, mine.id, force=True)
             return
         if not RACE.search(push.stderr):
             # Not someone else's push in between (LFS upload, permissions,
             # network): another round cannot fix it, so say exactly what failed.
             raise RuntimeError(f"pushing {REF} to {remote} failed, so the branch was not "
                                f"pushed either:\n{push.stderr.strip()}")
-        log(f"the remote container moved while pushing (attempt {attempt}); merging again")
+        fetch = _git("fetch", "--quiet", "--no-tags", remote, f"+{REF}:{track}", check=False)
+        if fetch.returncode != 0:
+            raise RuntimeError(f"the remote {REF} moved, and fetching it failed, so the branch "
+                               f"was not pushed:\n{fetch.stderr.strip()}")
+        # A fresh handle sees the fetched objects. Every object used below must
+        # come from it: an object read through the old handle keeps using that
+        # handle, which may not find what the fetch just added.
+        repo = pygit2.Repository(repo.path)
+        mine = repo[mine.id]
+        theirs = _commit_at(repo, track)
+        if theirs is None:
+            continue
+        if theirs.id == mine.id or repo.descendant_of(theirs.id, mine.id):
+            _set_ref(repo, theirs.id)                # the remote already has all of ours
+            return
+        if not repo.descendant_of(mine.id, theirs.id):
+            merged = union(repo, mine.tree, theirs.tree)
+            sig = _signature(repo)
+            c = repo.create_commit(None, sig, sig, "zippy parts: merge remote container\n",
+                                   merged, [mine.id, theirs.id])
+            _set_ref(repo, c)
+            log(f"merged the remote container into {REF} (attempt {attempt})")
     raise RuntimeError(f"could not update {REF} on {remote} after {PUSH_ATTEMPTS} attempts; "
                        f"the branch was not pushed. Try again, or run "
                        f"'git zippy sync {remote}'")
@@ -376,7 +385,7 @@ def pre_push(remote: str, lines: Iterable[str]) -> None:
                               "does not have, so nobody could check them out: " +
                               ", ".join(f"{p} ({t[:12]})" for p, t in missing[:10]))
         # Trees committed here are already in by post-commit; trees that came
-        # with a fetch are in the remote container, which sync merges below.
+        # with a fetch are in the remote container, which sync merges if needed.
         # Anything else (hooks off, a commit made by plumbing) is added now.
         extra = [t for t in found if not known(repo, t)]
         n = add(repo, extra, f"zippy parts: before push to {remote}")

@@ -84,11 +84,24 @@ def write_archive(entries: List[Dict], part: PartFn, archive_comment: bytes = b"
     return out.getvalue()
 
 
+# Path components git's fsck rejects (or checks the content of), in any case,
+# and with the spellings Windows and macOS treat as the same name. GitHub runs
+# fsck on every push, so one such part name would stop the whole push.
+GIT_NAMES = {".git", "git~1", ".gitmodules", "gitmo~1"}
+# Characters HFS+ ignores in names (zero-width and direction marks).
+_HFS_IGNORED = dict.fromkeys(list(range(0x200C, 0x2010)) + list(range(0x202A, 0x202F))
+                             + list(range(0x206A, 0x2070)) + [0xFEFF])
+
+
+def _git_name(component: str) -> bool:
+    return component.translate(_HFS_IGNORED).lower().rstrip(" .") in GIT_NAMES
+
+
 def safe_name(name: str) -> bool:
     """A name that can be a path in the parts tree, and is not one of ours."""
     if not name or name.startswith("/") or "\\" in name or ":" in name or "\0" in name:
         return False
     parts = name.rstrip("/").split("/")
-    if any(p in ("", ".", "..") for p in parts):
+    if any(p in ("", ".", "..") or _git_name(p) for p in parts):
         return False
     return parts[0] != RESERVED

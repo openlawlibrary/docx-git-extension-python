@@ -63,7 +63,7 @@ refs/zippy/parts -> commit -> tree
 
 - A parts tree sits at `<first 2 hex>/<next 2 hex>/<its oid>`: always two levels (65,536 buckets), so its path depends only on its oid and every clone agrees on it.
 - **post-commit** adds the trees of the documents the commit changed.
-- **pre-push** checks that every pointer in the pushed commits has its tree in the container, fetches the remote container, merges it in if it moved (a union of the two; it cannot conflict), pushes the container and only then lets the branch go. If the container cannot be pushed, the branch is not pushed either. `git push --no-verify` skips this, so do not use it for documents.
+- **pre-push** checks that every pointer in the pushed commits has its tree in the container, pushes the container and only then lets the branch go. Only if the remote container moved (the push is rejected) does it fetch and merge it (a union of the two; it cannot conflict) and push again. If the container cannot be pushed, the branch is not pushed either. `git push --no-verify` skips this, so do not use it for documents.
 - **fetch** stores the remote container at `refs/zippy-remotes/origin/parts`, beside the local one.
 - `git zippy verify` checks that every pointer at `HEAD` has its tree; `git zippy sync` merges and pushes by hand.
 
