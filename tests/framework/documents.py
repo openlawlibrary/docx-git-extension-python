@@ -345,6 +345,7 @@ ZIP_STRUCTURES = {
     "zip64": (with_zip64, "original"),
     "lzma": (lambda: _zip(_parts(), method=zipfile.ZIP_LZMA), "original"),
     "encrypted_entry": (with_encrypted_entry, "original"),
+    "duplicate_names": (with_duplicate_names, "original"),
     "trailing_bytes": (lambda: _base().to_bytes() + b"JUNK AFTER THE ARCHIVE", "original"),
     "not_a_zip": (lambda: not_a_zip(), "original"),
 }

@@ -358,10 +358,13 @@ def pointer_entries(items: List[Dict], assign, profile: str, corrections=None, r
     return out
 
 
-def _check_container(buf: bytes, items: List[Dict], comment: bytes) -> Optional[str]:
+def _check_container(buf: bytes, items: List[Dict], comment: bytes,
+                     parts: Dict[str, bytes]) -> Optional[str]:
     """
     None when smudge's zip writer, given the original compressed bytes, writes
     exactly `buf`; otherwise why not. No compression - one pass over the bytes.
+    CRC and size come from `parts`, the bytes that will be stored, so anything
+    that makes two entries share one stored part fails here.
     """
     by_id = {id(it['entry']): it for it in items}
 
@@ -369,7 +372,8 @@ def _check_container(buf: bytes, items: List[Dict], comment: bytes) -> Optional[
         it = by_id[id(entry)]
         if it['is_dir']:
             return zip_layout.dir_data(it['method']), 0, 0
-        return it['comp'], zlib.crc32(it['data']) & 0xFFFFFFFF, len(it['data'])
+        data = parts[it['name']]
+        return it['comp'], zlib.crc32(data) & 0xFFFFFFFF, len(data)
     try:
         rebuilt = zip_layout.write_archive([it['entry'] for it in items], part, comment)
     except Exception as e:
@@ -406,10 +410,16 @@ def plan_document(buf: bytes) -> Dict:
             # document alone.
             return original(f"entry name {it['name']!r} cannot be stored as a part")
     dirs = [it['name'].rstrip('/') for it in items if it['is_dir']]
+    names = [it['name'] for it in items if not it['is_dir']]
+    if len(set(names)) != len(names):
+        # The parts tree holds one file per name, so the pointer could not
+        # rebuild both entries.
+        dup = next(n for n in names if names.count(n) > 1)
+        return original(f"entry name {dup!r} appears more than once", parts, dirs)
     for it in items:
         if it['entry']['lfh']['flags'] & GPF_ENCRYPTED:
             return original(f"entry {it['name']!r} is encrypted", parts, dirs)
-    why = _check_container(buf, items, comment)
+    why = _check_container(buf, items, comment, parts)
     if why:
         return original(why, parts, dirs)
 
@@ -565,7 +575,7 @@ def main():
     # fetch refspec (once; see zippy_setup.py).
     zippy_setup.ensure_repo(repo.workdir or Path.cwd())
     # Which parts go to LFS is a property of the document's path, set in
-    # .gitattributes (zippy-lfs=jpg,jpeg,png,emf). Unset means none.
+    # .gitattributes (zippy-lfs=jpg,jpeg,png). Unset means none.
     lfs_extensions = lfs_parts.extensions_for(repo, str(docx_path).replace("\\", "/"))
     if lfs_extensions:
         logging.info(f"Parts with extensions {sorted(lfs_extensions)} go to LFS")
