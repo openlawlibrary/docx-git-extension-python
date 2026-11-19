@@ -47,8 +47,8 @@ tests/
     test_collaboration.py  layer 2: several users - races, conflicts, held-back push, push size,
                            clone before install, container overwritten on the origin
     test_history.py        amend, rebase, cherry-pick, merge, reset, force-push, gc, history
-    test_known_gaps.py     strict xfails for known problems (CLAUDE.md §2, §4 fetch size, §8.10,
-                           §8.13, §8.15, duplicate part names)
+    test_known_gaps.py     strict xfails for known problems (CLAUDE.md §4 fetch size, §8.10,
+                           §8.13, §8.15)
   scenarios/
     test_random_operations.py   layer 3: random user actions, checked against the invariants
 ```
@@ -126,5 +126,5 @@ def test_something(pushed_repo):
 | 15 | Deleting a document and adding it again | `test_branches::test_delete_and_add_again` |
 | 16 | Adding another extension | `test_roundtrip::test_adding_another_extension` |
 | 17 | Images, LFS | `test_roundtrip::test_images_and_lfs`, `test_roundtrip::test_shared_image_stored_once`, `test_collaboration::test_one_char_edit_push_size`, `test_one_char_edit_fetch_size` |
-| 18 | Zip structures (from the playground suite): comment, data descriptors, directory entries, non-ASCII part names, level 9, a raw part, zip64, LZMA, encryption, trailing bytes, not a zip | `test_roundtrip::test_zip_structure`; duplicate part names: `test_known_gaps::test_duplicate_part_names_check_out` (fails) |
+| 18 | Zip structures (from the playground suite): comment, data descriptors, directory entries, non-ASCII part names, level 9, a raw part, zip64, LZMA, encryption, trailing bytes, not a zip | `test_roundtrip::test_zip_structure` (duplicate part names included) |
 | 19 | A push that skipped the hooks (`--no-verify`) | `test_collaboration::test_push_without_hooks_is_caught_and_repaired` |

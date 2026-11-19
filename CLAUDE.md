@@ -13,30 +13,8 @@ A git extension that stores zip-based documents (.docx, .odt, .epub) **unpacked*
 
 ## 2. Not yet in `main`
 
-**Working tree on 2026-11-19 (nothing committed since `33ed237`):** staged - `README.md`, `parts_container.py`, `zip_layout.py`, `CLAUDE.md` (the §4 container changes: optimistic non-sparse push, `safe_name`); not staged - `CLAUDE.md` edits since, `.gitignore` (`.pytest_cache/`), and the untracked `tests/`. Commit these first (a `wip/` branch is fine): the earlier suite was lost because it was never committed.
+**Branch `wip/test-suite` (2026-11-19, not merged):** the test suite `tests/` (§7), the §4 container changes (optimistic non-sparse push, `safe_name`), the duplicate-part-names fix (§8.16) and `emf` dropped from the default `zippy-lfs` list.
 
-- **Test suite `tests/`** (rewritten 2026-11-18, not committed yet; §7). The earlier `tests/integration/` was never committed and is lost; the user's case list (1-17) is mapped to tests in `tests/README.md`.
-- **Logs into `.git/zippy/`** - the filters still write `zippy_clean.log` / `zippy_smudge.log` into the working tree, where they show up as untracked files:
-  ```python
-  # utils/utils.py
-  def log_file(name: str) -> Path:
-      """<git dir>/zippy/<name>, so logs never show up in the working tree."""
-      import os
-      try:
-          git_dir = os.environ.get("GIT_DIR")
-          base = Path(git_dir) if git_dir else Path(pygit2.discover_repository(str(Path.cwd())) or "")
-          if base and base.is_dir():
-              target = base / "zippy"
-              target.mkdir(exist_ok=True)
-              return target / name
-      except Exception:
-          pass
-      return Path.cwd() / name
-
-  # clean_filter.py / smudge_filter.py
-  from utils.utils import (..., log_file)
-  log_path = log_file("clean.log")          # smudge: log_file("smudge.log")
-  ```
 - `.gitignore`: add `*.log`.
 - New `.gitattributes` in the extension, so `core.autocrlf=true` never gives the sh launcher CRLF:
   ```
@@ -122,7 +100,7 @@ One ref `refs/zippy/parts`: commit -> tree `ab/cd/<parts tree oid>`. Append-only
 - **Fetch has the same issue and the client cannot fix it:** a plain git server with default config sent 3,058,534 bytes for that edit; with `pack.useSparse=false` on the server 8,798; a server repacked with a bitmap (GitHub-like) 8,563. GitHub not verified; a self-hosted server should set `pack.useSparse=false` or keep bitmaps.
 - The changed part itself is always sent whole (no delta: thin-pack bases are path-based too).
 - Identical documents (same content, any name or branch) give the same parts tree oid, so the container holds them once; identical parts of different documents are single blobs too. The container path depends only on content, never on the document's name.
-- What zippy puts in `.git`: `refs/zippy/parts`, `refs/zippy-remotes/<remote>/parts`, the `post-commit` and `pre-push` hooks, the fetch refspec and `filter.zippy.*` config, and the objects (parts trees, blobs; images under `.git/lfs/objects`). Nothing else (the logs still go to the working tree, §2).
+- What zippy puts in `.git`: `refs/zippy/parts`, `refs/zippy-remotes/<remote>/parts`, the `post-commit` and `pre-push` hooks, the fetch refspec and `filter.zippy.*` config, and the objects (parts trees, blobs; images under `.git/lfs/objects`). Nothing else. The filters' logs (`zippy_clean.log`, `zippy_smudge.log`) are written into the working tree; decided 2026-11-19 to keep them there.
 - `git fetch` downloads every object reachable from the fetched refs, not only the refs (§8.12).
 - `safe_name` (changed 2026-11-16, not committed yet) also rejects `.git`, `.gitmodules` and their NTFS/HFS spellings: GitHub's fsck would reject a push containing them.
 - **Considered and rejected (2026-11-16/17):** a `docs/<document path>/` layout with an oid `index/` (push ~1 KB in constant time, sparse works; rejected for the more complex three-way merge, the index, larger loose objects before gc, and a misleading "latest from any branch" view; prototype measured 1,078 bytes per one-char edit); one container ref per branch (git-style conflicts, but GitHub-side PR merges run no hooks); a hash of the document path (no gain over the path); repacking or bitmaps before push (bitmaps help only when the remote's container tip is in the bitmapped pack, which it usually is not); one ref per document (`refs/zippy/docs/<path>`: ref names can't hold every file name - spaces, `..`, `.lock`, trailing dots; loose ref files hit Windows path limits and case folding; every ref is advertised on each fetch and push, 30k+ refs; no atomic update of many refs).
@@ -134,7 +112,7 @@ One ref `refs/zippy/parts`: commit -> tree `ab/cd/<parts tree oid>`. Append-only
 
 ### `.gitattributes` (written by `git zippy track "*.docx" --lfs`)
 ```
-*.docx filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png,emf
+*.docx filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png
 ```
 `merge=binary`: two edits of one document conflict instead of line-merging pointers. `-text`: no CRLF conversion of pointers.
 
@@ -175,18 +153,17 @@ Black-box pytest: it drives only `git` and `git zippy` and never imports the ext
 ```bash
 pytest tests -n auto [-m "not slow"] [--corpus DIR] [--autocrlf true] [--seeds N --steps N] [--zippy DIR]
 ```
-- Layers: `integration/test_roundtrip.py` (kinds x producers, LFS, odd names, many documents, clean clone, new extension), `test_branches.py` (switching, delete, re-add, rename), `test_collaboration.py` (races, conflicts, held-back branch, push-size budget, clone before install, container overwritten on the origin), `test_history.py` (amend, rebase, cherry-pick, merge, reset, force-push, gc, v1/v2/v3), `test_known_gaps.py` (strict xfails: §2 logs, §8.10 local-path clone, §8.13 unpushed versions, §8.15 pointer notice), `scenarios/test_random_operations.py` (random actions of three users against the invariants).
+- Layers: `integration/test_roundtrip.py` (kinds x producers, LFS, odd names, many documents, clean clone, new extension), `test_branches.py` (switching, delete, re-add, rename), `test_collaboration.py` (races, conflicts, held-back branch, push-size budget, clone before install, container overwritten on the origin), `test_history.py` (amend, rebase, cherry-pick, merge, reset, force-push, gc, v1/v2/v3), `test_known_gaps.py` (strict xfails: §4 fetch size from a default server, §8.10 local-path clone, §8.13 unpushed versions, §8.15 pointer notice), `scenarios/test_random_operations.py` (random actions of three users against the invariants).
 - Pushed bytes are counted by a `remote.origin.receivepack` wrapper (branch and container push; not LFS). Push-size budget 12 KB for a one-char edit of a 1.3 MB document; measured ~4.1 KB; with a sparse container push 67 KB (images in LFS) to 1.27 MB, so the test catches a regression of §4.
-- Status 2026-11-19, after the review session (Linux, git 2.34.1, git-lfs 3.0.2): 71 passed, 6 xfailed, 1 skipped (corpus), ~57 s with `-n auto` (12 cores); 24 random seeds x 30 steps with the new operations; all 36 `playground/inputs` documents with `--corpus`, now also re-cleaned after a touch (determinism). Added: zip structures ported from the playground suite, fetch size (`remote.origin.uploadpack` counter), `--no-verify` push caught at checkout and repaired by `sync`, stash, reset --soft/--mixed, shared image stored once, a 150-character name; `tasks.stage` guards same-size edits against git's stat cache (one flaky failure seen before it). Review notes: `playground/review-2026-11-19.md`. Before that: 54 passed, 4 xfailed, 1 skipped (corpus), ~60 s with `-n 8`; on 2026-11-18 also `--autocrlf true`, 40 random seeds x 30 steps, and the 36 documents in `playground/inputs` via `--corpus`. pytest 9.2 and pytest-xdist are installed in `~/new_workspace/.venv`: `~/new_workspace/.venv/bin/python -m pytest tests -n auto`.
+- Status 2026-11-19, after the review session (Linux, git 2.34.1, git-lfs 3.0.2): 72 passed, 4 xfailed, 1 skipped (corpus), ~57 s with `-n auto` (12 cores); with `--corpus playground/inputs` 108 passed, 4 xfailed in ~2 min; 24 random seeds x 30 steps with the new operations; all 36 `playground/inputs` documents with `--corpus`, now also re-cleaned after a touch (determinism). Added: zip structures ported from the playground suite, fetch size (`remote.origin.uploadpack` counter), `--no-verify` push caught at checkout and repaired by `sync`, stash, reset --soft/--mixed, shared image stored once, a 150-character name; `tasks.stage` guards same-size edits against git's stat cache (one flaky failure seen before it). Review notes: `playground/review-2026-11-19.md`. Before that: 54 passed, 4 xfailed, 1 skipped (corpus), ~60 s with `-n 8`; on 2026-11-18 also `--autocrlf true`, 40 random seeds x 30 steps, and the 36 documents in `playground/inputs` via `--corpus`. pytest 9.2 and pytest-xdist are installed in `~/new_workspace/.venv`: `~/new_workspace/.venv/bin/python -m pytest tests -n auto`.
 - Rules: never import the extension (git commands only); a known problem is a strict xfail in `test_known_gaps.py`; when behaviour changes, change the extension or one test's expectation, not the framework.
 - Interpretations to confirm with the user: case 5 "overriding existing ref" is tested two ways (a branch moved by reset/force-push/`branch -f`; the origin's container set back to an older commit); case 12 ".lock" as `x.lock.docx` and a `dir.lock/` folder.
 - **Next (testing session):**
-    1. Commit the suite (see the working-tree note in §2).
-    2. Decide the §8.15 fix (pointer notice); `test_pointer_notice_instructions_work` then XPASSes and loses its marker.
-    3. Windows run: the list below; also the receive-pack wrapper and launcher under Git Bash.
-    4. Random scenarios: add rebase, cherry-pick, delete, force-push and `git zippy sync` to the operations; `switch` rarely has another branch to go to.
-    5. Not covered yet: LFS over HTTP (only git-lfs's `file://` transfer is used; a small local LFS server fixture or the real `lfs.openlawlibrary.us`), GitHub-side behaviour (PR merges run no hooks; fetch size, §8.10), partial clone (§8.4), shallow clone.
-    6. Opt-in `tests/perf/` for the §4/§8.9 measurements (the scratchpad scripts may be gone; they are described in §4 and §8.9).
+    1. Decide the §8.15 fix (pointer notice); `test_pointer_notice_instructions_work` then XPASSes and loses its marker.
+    2. Windows run: the list below; also the receive-pack wrapper and launcher under Git Bash.
+    3. Random scenarios: add force-push; `switch` rarely has another branch to go to.
+    4. Not covered yet: LFS over HTTP (only git-lfs's `file://` transfer is used; port `helpers/lfs_server.py` from `playground/tests.zip`, or the real `lfs.openlawlibrary.us`), GitHub-side behaviour (PR merges run no hooks; fetch size, §8.10), partial clone (§8.4), shallow clone.
+    5. Opt-in `tests/perf/` for the §4/§8.9 measurements and `playground/perf/` (`compare.py`, `one_edit.py`).
 
 Not yet run on Windows. Proposed but not implemented - the ones expected to fail or differ on Windows first:
 - Word lock files `~$x.docx` match `*.docx`
@@ -203,7 +180,7 @@ Not yet run on Windows. Proposed but not implemented - the ones expected to fail
 4. Partial clone: support it, or detect it with a clear error?
 5. Golden pointers for the real corpus: where to keep them, given the public repository?
 6. Producers without samples yet: Google Docs, Apple Pages .docx export, WPS/OnlyOffice, Open XML SDK on .NET 8 and earlier for Windows (zlib-intel), Node's built-in zlib.
-7. **Parts over the host's file size limit.** Only `zippy-lfs` extensions (images) go to LFS, so a large XML part becomes a plain blob in `refs/zippy/parts`. Seen in the corpus run (2026-11-12): `merged-100mb-2.docx` has a 170 MB `word/document.xml`; GitHub rejected the container push (GH001, 100 MB hard limit; it warns from 50 MB) and pre-push correctly held the branch back. Workaround: a per-document line such as `merged-100mb-2.docx zippy-lfs=jpg,jpeg,png,emf,xml`, or leave the document out. Proposed fix: any part over a fixed size threshold (e.g. 50 MB) goes to LFS whatever its extension. The threshold must be a constant of the extension, not per machine, or the parts tree (and so the pointer) differs between machines. Recovering from a failed push also means resetting the local `refs/zippy/parts`, since the container is append-only.
+7. **Parts over the host's file size limit.** Only `zippy-lfs` extensions (images) go to LFS, so a large XML part becomes a plain blob in `refs/zippy/parts`. Seen in the corpus run (2026-11-12): `merged-100mb-2.docx` has a 170 MB `word/document.xml`; GitHub rejected the container push (GH001, 100 MB hard limit; it warns from 50 MB) and pre-push correctly held the branch back. Workaround: a per-document line such as `merged-100mb-2.docx zippy-lfs=jpg,jpeg,png,xml`, or leave the document out. Proposed fix: any part over a fixed size threshold (e.g. 50 MB) goes to LFS whatever its extension. The threshold must be a constant of the extension, not per machine, or the parts tree (and so the pointer) differs between machines. Recovering from a failed push also means resetting the local `refs/zippy/parts`, since the container is append-only.
 8. **Container push size** - fixed by the non-sparse push (§4): 8.6 KB instead of 2.9 MB for a one-char edit of 10-A909; the earlier 26,218 bytes in `docx-plugin-test` (images in LFS) was the same effect - every unchanged small part re-sent. Push-size command (add `-c pack.useSparse=false` to match the hook): `printf '%s\n' HEAD refs/zippy/parts '^origin/<branch>' '^refs/zippy-remotes/origin/parts' | git pack-objects --revs --stdout --thin --delta-base-offset | wc -c`.
 9. **Storage and gc** (measured 2026-11-17, synthetic 30k-parts-tree container, 1,200 one-char edits of 10-A909, scripts in the session scratchpad `perf/`). Loose objects are always whole: an edit costs ~41 KB on disk until packed (7 loose objects, mostly the 7.5 KB compressed `document.xml` plus block overhead). Automatic gc (incremental, runs in the background) packs them at ~2.4 KB per edit with the default `gc.auto=6700`; `gc.auto=100` is worse (3.7 KB per edit, 16 packs, more total gc time). Only a full repack (`git gc`, 1.4-2.4 s at this size; git does it by itself past 50 packs) deltas versions against each other: 1,200 versions then cost well under 100 KB. gc settings do not affect push size or time. Conclusion: keep git's defaults; the layout does not change size at rest.
 10. **Container follow-ups.**
@@ -234,8 +211,12 @@ Not yet run on Windows. Proposed but not implemented - the ones expected to fail
 
 15. **Clone before install: the pointer's instructions fail** (found by the suite, `test_known_gaps::test_pointer_notice_instructions_work`). The notice in every pointer says "run 'git zippy install', then 'git checkout -- .'". After the install, `git checkout -- .` re-cleans the pointer text on disk, clean refuses it ("contains pointer text, not a document") and the checkout aborts. What works is what clean's error says: `rm -f <doc> && git checkout -- <doc>`. Options: change the notice (it is part of every pointer: a format question, existing pointers keep the old text); let clean pass pointer text through unchanged (as git-lfs does - but then `git checkout -- .` sees no change and leaves the pointer); or a `git zippy checkout` command that rewrites documents still holding pointer text (as `git lfs checkout`).
 
-16. **Duplicate part names lose the document** (found 2026-11-19, `test_known_gaps::test_duplicate_part_names_check_out`). A zip with two entries of one name gets a normal pointer; the parts tree holds only the last one, smudge fails the HASH check, and the original is not stored anywhere. `unpack()` keys parts by name, and `_check_container` checks each entry's own bytes rather than what is stored. Fix (verified against a copy: the test XPASSes): in `plan_document`, after `dirs = ...`, store whole when a file name repeats - `names = [it['name'] for it in items if not it['is_dir']]`; `if len(set(names)) != len(names): return original(f"entry name {dup!r} appears more than once", parts, dirs)`. Better still, make `_check_container` rebuild from the `parts` map that is stored, so any future aliasing is caught too.
+16. **Duplicate part names lost the document - fixed 2026-11-19 on `wip/test-suite`.** A zip with two entries of one name got a normal pointer whose parts tree held only the last one; smudge failed the HASH check and the original was stored nowhere. Now `plan_document` stores such a zip whole, and `_check_container` takes CRC and size from the stored `parts` map, so any other aliasing fails the check too. Test: `test_roundtrip::test_zip_structure[duplicate_names]`.
 17. **Measurements 2026-11-19** (details in `playground/review-2026-11-19.md`): a one-byte edit saved with the same compressor adds 3-11 KB with zippy but the whole document with plain git (10-A909 +3.06 MB, test5 +12.5 MB), locally and on the origin (receive-pack unpacks pushes under `receive.unpackLimit`=100 objects into loose objects), until a full gc; only after gc does plain git catch up (`playground/perf/one_edit.py`). After gc zippy still wins when the producer changes (26-A4298 Word -> zipfile: plain git stores the document twice) and over git-lfs whole-file (9 versions of 26-A4298: 17 MB vs 157 MB). Zippy sends the changed part whole (3-15 KB) instead of a delta (§4). LFS parts are stored uncompressed: 26-A4298's deflated JPEGs cost 5.2 MB (30%) more in LFS than as git blobs; EMF (in the default `zippy-lfs` list) compresses 2.7x. `git status` after an mtime change re-cleans every touched document (0.09-1.9 s each in Python).
+18. **`git zippy verify` misses documents stored as plain blobs** (to do). A `.docx` committed without zippy (a machine without it, the GitHub web upload) checks out byte-identical - smudge passes non-pointer bytes through - but every clone shows it modified, and `verify` reports "0 pointer(s), 0 problems". verify should list paths with `filter=zippy` whose blob is not a pointer; a test belongs in `test_roundtrip` (commit with `GIT_CONFIG_GLOBAL` pointing at a config without zippy, see `clone_without_zippy`).
+19. **Small fixes** (to do): `git zippy install --python <missing path>` ends in a traceback (`zippy_cli.py:67`, `subprocess.run` on a missing file) instead of a one-line error; smudge prints `[zippy smudge] <path>: profile=...` for every document - noise for a checkout of thousands; keep it in the log.
+20. **LFS policy** (decided 2026-11-19: `emf` dropped from the default list, so the default is `jpg,jpeg,png`; open: a rule by content). LFS objects are the uncompressed part bytes, and LFS neither compresses nor deltas them; as git blobs they are zlib-compressed. Measured: 26-A4298's deflated JPEGs cost 5.2 MB (+30%) more in LFS; EMF in the corpus compresses 2.7x. On the other side, every image version in git is fetched by every clone (§8.12). The candidate rule is in `playground/review-2026-11-19.md`; decide the priorities (repository size vs clone size) first (§9).
+21. **Clean fast path** (open). Re-cleaning an unchanged document (`git status` after an mtime change, `add -A`, stash, rebase) costs a full clean (0.09-1.9 s each in Python). If the input's sha256 equals the HASH of the pointer already in the index for that path, clean could return that pointer as it is. Conditions and risks in `playground/review-2026-11-19.md`.
 
 ## 9. Working agreements (from the 2026-11-18 session review)
 - State the deciding priorities before a design is built (e.g. "repo size, UX and performance; not network"); compare options against them first. The `docs/<path>` layout was built and reverted for lack of this.
@@ -246,7 +227,7 @@ Not yet run on Windows. Proposed but not implemented - the ones expected to fail
 
 ## 10. Rust rewrite (agreed, not started)
 - One `git-zippy` binary including the helper, prebuilt per platform; hooks call `git zippy` via PATH.
-- Long-running filter (`filter.zippy.process`): repository opened once; delayed checkout for parallel smudge.
+- Long-running filter (`filter.zippy.process`): repository opened once; delayed checkout for parallel smudge. Measured 2026-11-19: clean 0.09-0.14 s and smudge 0.08-0.10 s for a small document, mostly start-up; at 30k documents a full checkout, or `git status` after every mtime changed, is ~50 minutes serially in Python.
 - zlib (libz-sys, static) incl. deflateTune for msword; zlib-ng 2.2 for word-web.
 - Generic zlib parameter search before preflate (pointers that don't depend on a preflate version); per-tier counts in the clean log for the 30k scan; cache keyed by part sha256 + profile; zip64. (In-memory unpack and rebuild is already done in Python.)
 - Only if the scan shows a need: preflate after trimming trailing bytes or junk padding bits; Huffman tables + matches without literals for streams preflate rejects; a port of Info-ZIP's deflate (-1/-3, images at -6).

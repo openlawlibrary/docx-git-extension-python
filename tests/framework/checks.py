@@ -27,9 +27,8 @@ def _expected(scenario, digest: str, where: str) -> Optional[bytes]:
     return doc if isinstance(doc, bytes) else doc.to_bytes()
 
 
-# Known gap (CLAUDE.md §2): the filters log into the working tree. Ignored by
-# check_status_clean so it does not mask everything else; test_known_gaps.py
-# fails on it on its own. Remove once the logs move to .git/zippy/.
+# The filters log into the working tree (decided 2026-11-19: they stay there).
+# check_status_clean ignores them; strict=True does not.
 KNOWN_UNTRACKED = ("?? zippy_clean.log", "?? zippy_smudge.log")
 
 

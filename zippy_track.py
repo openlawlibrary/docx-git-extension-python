@@ -5,8 +5,8 @@ zippy_track.py - `git zippy track` / `untrack`: the .gitattributes lines.
 Like `git lfs track`, so nobody has to remember the right combination:
 
     git zippy track "*.docx" "*.odt" --lfs
-    ->  *.docx filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png,emf
-        *.odt  filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png,emf
+    ->  *.docx filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png
+        *.odt  filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png
 
     filter=zippy     store the document unpacked
     merge=binary     never merge two versions line by line: a text merge of
@@ -14,7 +14,7 @@ Like `git lfs track`, so nobody has to remember the right combination:
                      checkout fails (or, worse, mixes lines of both)
     -text            no line-ending conversion of pointers (core.autocrlf)
     zippy-lfs=...    part types that go to Git LFS; --lfs alone means
-                     jpg,jpeg,png,emf, --lfs=gif,png picks them, no --lfs: none
+                     jpg,jpeg,png, --lfs=gif,png picks them, no --lfs: none
 
 Only the repository's top-level .gitattributes is edited, and only lines for
 the given patterns; everything else in the file is kept as it is. Like

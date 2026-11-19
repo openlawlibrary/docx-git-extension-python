@@ -28,12 +28,12 @@ Like git-lfs: install once per machine, and every repository sets itself up.
    ```
 3. Opt documents in, like `git lfs track`, and commit `.gitattributes`:
    ```
-   git zippy track "*.docx" "*.odt" --lfs      # --lfs = jpg,jpeg,png,emf; --lfs=png,gif picks; none without
+   git zippy track "*.docx" "*.odt" --lfs      # --lfs = jpg,jpeg,png; --lfs=png,gif picks; none without
    git add .gitattributes
    ```
    which writes:
    ```
-   *.docx filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png,emf
+   *.docx filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png
    ```
    - `filter=zippy`: store the document unpacked.
    - `merge=binary`: never merge two versions of a document line by line. Git would otherwise merge the pointer text and leave conflict markers in it, and the checkout fails. With it, a conflict keeps your version; pick one with `git checkout --ours/--theirs <file>`, then `git add`.
@@ -148,10 +148,10 @@ Pointers depend on what clean finds: a fallback document added on a machine with
 Document parts can be kept in Git LFS instead of the git object store. It is opt-in per document path, with an attribute next to the filter:
 
 ```
-*.docx filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png,emf
+*.docx filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png
 ```
 
-The value lists part extensions (a bare `zippy-lfs` means `jpg,jpeg,png,emf`, the same list `git zippy track --lfs` writes). Without it nothing changes - pointers stay byte-identical to before.
+The value lists part extensions (a bare `zippy-lfs` means `jpg,jpeg,png`, the same list `git zippy track --lfs` writes). Without it nothing changes - pointers stay byte-identical to before.
 
 - **clean** writes each matching part to the local LFS store (`.git/lfs/objects`) and puts the standard three-line LFS pointer in the parts tree. No `git lfs` process is started.
 - **smudge** reads pointers back from the local store and fetches only missing objects, through `git lfs smudge`, several at a time. Endpoint and credentials come from `.lfsconfig` and your credential helper as usual.

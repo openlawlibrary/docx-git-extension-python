@@ -25,7 +25,7 @@ git zippy - store zip-based documents (.docx, .odt, .epub) unpacked in git.
 
 Documents opt in through .gitattributes, best written by `git zippy track`:
 
-    *.docx filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png,emf
+    *.docx filter=zippy merge=binary -text zippy-lfs=jpg,jpeg,png
 """
 
 from __future__ import annotations
