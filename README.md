@@ -142,6 +142,12 @@ Two tiers behind the profiles and preflate, so no document is ever stored in a s
 
 How clean knows the zip can be described: it lays the archive out again with smudge's own writer (`zip_layout.py`), using the original compressed bytes for the compressed parts, and compares the result with the document byte for byte. No compression is involved, so this costs one pass over the bytes (about 0.04 s on a 17 MB document).
 
+A document that did not change is not unpacked again: when its bytes are the ones the pointer in the index describes (same SHA-256, parts tree present, same LFS split), clean returns that pointer as it is. That keeps `git status` fast after something touched the files' timestamps, and it means an upgrade of the extension does not show unchanged documents as modified. To re-clean them anyway:
+
+```
+ZIPPY_FULL_CLEAN=1 git add --renormalize .
+```
+
 Pointers depend on what clean finds: a fallback document added on a machine without the helper gets `raw=1` entries instead of `preflate=` data, and re-adding it elsewhere would change its pointer. Build the helper on every machine that adds documents; `git zippy env` shows whether it is there.
 
 ## Images in Git LFS
@@ -152,6 +158,8 @@ Document parts can be kept in Git LFS instead of the git object store. It is opt
 ```
 
 The value lists part extensions (a bare `zippy-lfs` means `jpg,jpeg,png`, the same list `git zippy track --lfs` writes). Without it nothing changes - pointers stay byte-identical to before.
+
+LFS keeps a part's bytes as they are, uncompressed, while git compresses its blobs. So the default lists only formats that are already compressed. EMF, WMF, BMP and TIFF compress well (EMF about 2.7x in our documents) and are cheaper in git; list them (`zippy-lfs=jpg,jpeg,png,emf`) only if clone size matters more than storage, since every clone fetches every version of what is in git.
 
 - **clean** writes each matching part to the local LFS store (`.git/lfs/objects`) and puts the standard three-line LFS pointer in the parts tree. No `git lfs` process is started.
 - **smudge** reads pointers back from the local store and fetches only missing objects, through `git lfs smudge`, several at a time. Endpoint and credentials come from `.lfsconfig` and your credential helper as usual.

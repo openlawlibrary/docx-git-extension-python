@@ -22,6 +22,7 @@ Notes:
 
 from __future__ import annotations
 from pathlib import Path
+import os
 import struct
 import sys
 from typing import Dict, List, Optional, Tuple
@@ -532,6 +533,78 @@ def store_document(repo, buf: bytes, doc_hash: str, lfs_extensions=frozenset(),
                                           plan['fallback'], plan['comment'])
 
 
+# --- fast path: the document did not change ----------------------------------
+
+FULL_CLEAN_ENV = "ZIPPY_FULL_CLEAN"   # set (to anything) to always clean in full
+MAX_POINTER_BYTES = 1 << 20           # a pointer is a few KB
+
+
+def _split_matches(repo, tree, lfs_extensions, prefix: str = "") -> bool:
+    """Would write_tree split these parts between git and LFS the same way
+    today? Only names and sizes are needed (plus the bytes of blobs small
+    enough to be LFS pointers). A part stored in LFS only because its own bytes
+    look like an LFS pointer (lfs_parts.blob_for_part) reads as a mismatch:
+    the full clean then does the same thing again."""
+    for entry in tree:
+        path = prefix + entry.name
+        if entry.filemode == pygit2.GIT_FILEMODE_TREE:
+            if not _split_matches(repo, repo[entry.id], lfs_extensions, path + "/"):
+                return False
+            continue
+        _, size = repo.odb.read_header(entry.id)
+        if size == 0:
+            continue                                   # empty parts are never LFS
+        if path == zip_layout.ORIGINAL:
+            want = bool(lfs_extensions)
+        else:
+            ext = entry.name.rsplit(".", 1)[-1].lower() if "." in entry.name else ""
+            want = ext in lfs_extensions
+        is_lfs = (size <= lfs_parts.MAX_POINTER_SIZE
+                  and lfs_parts.parse_pointer(repo[entry.id].data) is not None)
+        if want != is_lfs:
+            return False
+    return True
+
+
+def kept_pointer(repo, path: str, doc_hash: str, lfs_extensions) -> Optional[str]:
+    """
+    The pointer already in the index for `path`, when it describes exactly
+    these bytes (HASH), its parts tree is here, and the tree splits the parts
+    between git and LFS as the current zippy-lfs setting would; else None.
+
+    Why: git re-runs clean whenever a file's stat data changed, not only its
+    content (git status after antivirus, sync clients or a copy of the
+    repository touched the files; add -A; stash). The full clean then unpacks
+    and fits the whole document again only to write the pointer the index
+    already holds. Returning that pointer is safe because HASH is the sha256 of
+    the exact bytes and the pointer was verified when it was made; smudge still
+    checks the rebuild against HASH. An edited document has a different hash
+    and gets the full clean. Side effect: after an upgrade that would choose
+    other profiles, unchanged documents keep their pointers (nothing shows as
+    modified); ZIPPY_FULL_CLEAN=1 git add --renormalize . re-cleans them.
+    """
+    if os.environ.get(FULL_CLEAN_ENV):
+        return None
+    try:
+        entry = repo.index[path]                     # stage 0; a conflict has none
+        kind, size = repo.odb.read_header(entry.id)
+        if kind != pygit2.GIT_OBJECT_BLOB or size > MAX_POINTER_BYTES:
+            return None
+        data = repo[entry.id].data
+        if not pointer_format.is_pointer(data):
+            return None
+        text = data.decode("utf-8")
+        ptr = pointer_format.parse(text)             # refuses an unknown major version
+        if ptr.hash != doc_hash:
+            return None
+        tree = repo.get(ptr.tree)
+        if not isinstance(tree, pygit2.Tree) or not _split_matches(repo, tree, lfs_extensions):
+            return None
+        return text
+    except (KeyError, ValueError, UnicodeDecodeError, pygit2.GitError):
+        return None                                  # anything odd: the full clean decides
+
+
 def main():
     logging.info("clean_filter.py started")
     if len(sys.argv) < 2:
@@ -580,6 +653,12 @@ def main():
     if lfs_extensions:
         logging.info(f"Parts with extensions {sorted(lfs_extensions)} go to LFS")
     docx_hash = calculate_sha256(docx_bytes)
+    rel_path = str(docx_path).replace("\\", "/")
+    kept = kept_pointer(repo, rel_path, docx_hash, lfs_extensions)
+    if kept is not None:
+        logging.info(f"{rel_path}: unchanged (HASH {docx_hash}), kept the pointer in the index")
+        sys.stdout.write(kept)
+        return
     # Built completely before anything reaches stdout, so a failure can never
     # leave git holding half a pointer.
     tree_oid, pointer = store_document(repo, docx_bytes, docx_hash, lfs_extensions, str(docx_path))

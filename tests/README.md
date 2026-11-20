@@ -43,6 +43,8 @@ tests/
     checks.py              what must hold: identical checkouts, verify, gc, push size, ...
   integration/
     test_roundtrip.py      layer 1: one repository - kinds, producers, LFS, paths, versions
+    test_clean.py          the clean fast path: an unchanged document keeps its pointer,
+                           ZIPPY_FULL_CLEAN=1, a zippy-lfs change still re-splits
     test_branches.py       switching branches, delete, re-add, rename
     test_collaboration.py  layer 2: several users - races, conflicts, held-back push, push size,
                            clone before install, container overwritten on the origin
