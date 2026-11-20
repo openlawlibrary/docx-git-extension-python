@@ -249,7 +249,7 @@ Not yet run on Windows. Proposed but not implemented - the ones expected to fail
 
 ## 10. Rust rewrite (agreed, not started)
 - One `git-zippy` binary including the helper, prebuilt per platform; hooks call `git zippy` via PATH.
-- Long-running filter (`filter.zippy.process`): repository opened once; delayed checkout for parallel smudge. Measured 2026-11-19: clean 0.09-0.14 s and smudge 0.08-0.10 s for a small document, mostly start-up; at 30k documents a full checkout, or `git status` after every mtime changed, is ~50 minutes serially in Python.
+- Long-running filter (`filter.zippy.process`). Today `filter.zippy.clean` and `filter.zippy.smudge` are single-file filters: git starts one Python process per document, and each one imports Python and pygit2 and opens the repository again (the ~0.13 s below). With `filter.zippy.process` git starts one process per git command and sends it every file over the long-running filter protocol: repository opened once; delayed checkout for parallel smudge. Measured 2026-11-19: clean 0.09-0.14 s and smudge 0.08-0.10 s for a small document, mostly start-up; at 30k documents a full checkout, or `git status` after every mtime changed, is ~50 minutes serially in Python.
 - zlib (libz-sys, static) incl. deflateTune for msword; zlib-ng 2.2 for word-web.
 - Generic zlib parameter search before preflate (pointers that don't depend on a preflate version); per-tier counts in the clean log for the 30k scan; cache keyed by part sha256 + profile; zip64. (In-memory unpack and rebuild is already done in Python.)
 - Only if the scan shows a need: preflate after trimming trailing bytes or junk padding bits; Huffman tables + matches without literals for streams preflate rejects; a port of Info-ZIP's deflate (-1/-3, images at -6).
