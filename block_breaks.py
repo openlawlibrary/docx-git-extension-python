@@ -42,6 +42,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import logging
+import threading
 import zlib
 from typing import Optional, Tuple
 
@@ -74,6 +75,7 @@ class ZStream(ctypes.Structure):
 
 _libz: Optional[ctypes.CDLL] = None
 _libz_loaded = False
+_libz_lock = threading.Lock()   # the long-running filter rebuilds in threads
 
 
 def load_libz() -> Optional[ctypes.CDLL]:
@@ -85,7 +87,14 @@ def load_libz() -> Optional[ctypes.CDLL]:
     global _libz, _libz_loaded
     if _libz_loaded:
         return _libz
-    _libz_loaded = True
+    with _libz_lock:
+        if not _libz_loaded:
+            _libz = _bind_libz()
+            _libz_loaded = True
+    return _libz
+
+
+def _bind_libz() -> Optional[ctypes.CDLL]:
     for name in (ctypes.util.find_library('z'), 'libz.so.1', 'libz.dylib', 'zlib1.dll'):
         if not name:
             continue
@@ -108,9 +117,8 @@ def load_libz() -> Optional[ctypes.CDLL]:
             lib.zlibVersion.restype = ctypes.c_char_p
         except AttributeError:
             continue
-        _libz = lib
         logging.debug(f'bound {name}, zlib {lib.zlibVersion().decode()}')
-        return _libz
+        return lib
     logging.warning('no shared zlib found; block-break fitting and the msword profile unavailable')
     return None
 

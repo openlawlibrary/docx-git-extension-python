@@ -37,7 +37,8 @@ import preflate_fallback
 import zippy_setup
 import zip_layout
 from zip_layout import (SIG_LFH, SIG_CFH, SIG_EOCD, SIG_DD, METHOD_STORE, METHOD_DEFLATE)
-from utils.utils import (read_u16, read_u32, calculate_sha256, common_prefix, repo_from_cwd)
+from utils.utils import (read_u16, read_u32, calculate_sha256, common_prefix, repo_from_cwd,
+                         configure_logging)
 
 GPF_ENCRYPTED       = 0x0001
 GPF_DATA_DESCRIPTOR = 0x0008
@@ -47,8 +48,7 @@ GPF_UTF8            = 0x0800
 _CFH = struct.Struct('<IHHHHHHIIIHHHHHII')     # central directory file header
 _LFH = struct.Struct('<IHHHHHIIIHH')           # local file header
 
-log_path = Path.cwd() / "zippy_clean.log"
-logging.basicConfig(filename=log_path, level=logging.DEBUG, format="%(asctime)s %(levelname)s: %(message)s")
+configure_logging("clean")      # zippy_clean.log, warnings only unless ZIPPY_LOG is set
 
 def read_eocd(buf: bytes) -> Tuple[int, int, bytes]:
     """(central directory offset, its size, the zip's own comment), from the
@@ -605,28 +605,28 @@ def kept_pointer(repo, path: str, doc_hash: str, lfs_extensions) -> Optional[str
         return None                                  # anything odd: the full clean decides
 
 
-def main():
-    logging.info("clean_filter.py started")
-    if len(sys.argv) < 2:
-        logging.error("No path argument; git passes one via %f in the filter definition.")
-        sys.stderr.write("Usage: clean_filter.py <path_to_docx>\n")
-        sys.exit(1)
+class CleanRefused(Exception):
+    """A document clean will not store; the message is for the user."""
 
-    docx_path = Path(sys.argv[1])
-    logging.info(f"Cleaning {docx_path} in {Path.cwd()}")
 
+def clean_bytes(repo, path: str, docx_bytes: bytes) -> bytes:
+    """
+    The pointer for `docx_bytes`, the content of `path` (relative to the
+    worktree) that git handed the filter. Raises CleanRefused (or anything
+    else) instead of returning a pointer it cannot vouch for. Used by the
+    single-file filter below and by the long-running filter (filter_process.py).
+    """
     # Everything below is derived from docx_bytes - the content git actually
     # handed us. Reading the path instead would let the tree and the entry table
     # come from different revisions whenever the worktree file is not what is
     # being cleaned (stash, checkout, re-add).
-    docx_bytes = sys.stdin.buffer.read()
-    logging.info(f"Read {len(docx_bytes)} bytes from stdin")
+    rel_path = path.replace("\\", "/")
+    logging.info(f"Cleaning {rel_path}: {len(docx_bytes)} bytes")
     if not docx_bytes:
         # An empty payload would otherwise be stored as a valid pointer to an
         # empty tree, which smudge cannot turn back into a document.
-        logging.error(f"{docx_path}: git handed us 0 bytes; refusing to write a pointer")
-        sys.stderr.write(f"clean_filter.py: {docx_path} is empty, refusing to clean\n")
-        sys.exit(1)
+        logging.error(f"{path}: git handed us 0 bytes; refusing to write a pointer")
+        raise CleanRefused(f"{path} is empty, refusing to clean")
 
     if pointer_format.is_pointer(docx_bytes):
         # The worktree holds a pointer rather than a document, so a checkout
@@ -635,36 +635,48 @@ def main():
         # Cleaning this would store a pointer to a pointer; the document is not
         # here to be stored. Say so, because the generic "not a zip file" sends
         # people to inspect a document that was never the problem.
-        logging.error(f"{docx_path}: worktree file is a pointer, not a document")
-        sys.stderr.write(
-            f"clean_filter.py: {docx_path} contains pointer text, not a document."
+        logging.error(f"{path}: worktree file is a pointer, not a document")
+        raise CleanRefused(
+            f"{path} contains pointer text, not a document."
             f"  A checkout wrote the pointer to disk, which means the smudge filter"
             f"  did not run.\nRestore the file with:\n"
-            f"      rm -f {docx_path!s} && git checkout -- {docx_path!s}\n")
-        sys.exit(1)
+            f"      rm -f {path} && git checkout -- {path}")
 
+    # Which parts go to LFS is a property of the document's path, set in
+    # .gitattributes (zippy-lfs=jpg,jpeg,png). Unset means none.
+    lfs_extensions = lfs_parts.extensions_for(repo, rel_path)
+    if lfs_extensions:
+        logging.info(f"Parts with extensions {sorted(lfs_extensions)} go to LFS")
+    docx_hash = calculate_sha256(docx_bytes)
+    kept = kept_pointer(repo, rel_path, docx_hash, lfs_extensions)
+    if kept is not None:
+        logging.info(f"{rel_path}: unchanged (HASH {docx_hash}), kept the pointer in the index")
+        return kept.encode("utf-8")
+    # Built completely before anything reaches git, so a failure can never
+    # leave git holding half a pointer.
+    tree_oid, pointer = store_document(repo, docx_bytes, docx_hash, lfs_extensions, path)
+    logging.info(f"Wrote pointer for {rel_path}: tree={tree_oid} hash={docx_hash}")
+    return pointer.encode("utf-8")
+
+
+def main():
+    logging.info("clean_filter.py started")
+    if len(sys.argv) < 2:
+        logging.error("No path argument; git passes one via %f in the filter definition.")
+        sys.stderr.write("Usage: clean_filter.py <path_to_docx>\n")
+        sys.exit(1)
+    path = sys.argv[1]
+    data = sys.stdin.buffer.read()
     repo = repo_from_cwd()
     # First filter run in this repository: install its hooks and container
     # fetch refspec (once; see zippy_setup.py).
     zippy_setup.ensure_repo(repo.workdir or Path.cwd())
-    # Which parts go to LFS is a property of the document's path, set in
-    # .gitattributes (zippy-lfs=jpg,jpeg,png). Unset means none.
-    lfs_extensions = lfs_parts.extensions_for(repo, str(docx_path).replace("\\", "/"))
-    if lfs_extensions:
-        logging.info(f"Parts with extensions {sorted(lfs_extensions)} go to LFS")
-    docx_hash = calculate_sha256(docx_bytes)
-    rel_path = str(docx_path).replace("\\", "/")
-    kept = kept_pointer(repo, rel_path, docx_hash, lfs_extensions)
-    if kept is not None:
-        logging.info(f"{rel_path}: unchanged (HASH {docx_hash}), kept the pointer in the index")
-        sys.stdout.write(kept)
-        return
-    # Built completely before anything reaches stdout, so a failure can never
-    # leave git holding half a pointer.
-    tree_oid, pointer = store_document(repo, docx_bytes, docx_hash, lfs_extensions, str(docx_path))
-    logging.info(f"Document SHA256={docx_hash}, parts tree {tree_oid}")
-    sys.stdout.write(pointer)
-    logging.info(f"Wrote pointer for {docx_path}: tree={tree_oid} hash={docx_hash}")
+    try:
+        pointer = clean_bytes(repo, path, data)
+    except CleanRefused as e:
+        sys.stderr.write(f"clean_filter.py: {e}\n")
+        sys.exit(1)
+    sys.stdout.buffer.write(pointer)
 
 if __name__ == "__main__":
     try:

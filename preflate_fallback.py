@@ -50,7 +50,8 @@ class PreflateUnavailable(RuntimeError):
 def helper_path() -> Optional[str]:
     global _helper, _helper_found
     if not _helper_found:
-        _helper_found = True
+        # Value first, then the flag: the long-running filter calls this
+        # from several threads.
         env = os.environ.get(ENV_VAR)
         if env:
             _helper = env
@@ -58,6 +59,7 @@ def helper_path() -> Optional[str]:
             _helper = str(_BUILT)
         else:
             _helper = shutil.which("zippy-preflate")
+        _helper_found = True
     return _helper
 
 

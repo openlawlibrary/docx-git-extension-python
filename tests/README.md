@@ -49,8 +49,13 @@ tests/
     test_collaboration.py  layer 2: several users - races, conflicts, held-back push, push size,
                            clone before install, container overwritten on the origin
     test_history.py        amend, rebase, cherry-pick, merge, reset, force-push, gc, history
+    test_filter_process.py the long-running filter in every mode (delayed, spilled, serial,
+                           single-file filters); a failed document gets no file
     test_known_gaps.py     strict xfails for known problems (CLAUDE.md §4 fetch size, §8.10,
                            §8.13, §8.15)
+  perf/
+    bench_filter.py        not a test: single-file vs long-running filter timings
+                           (python tests/perf/bench_filter.py --corpus DIR)
   scenarios/
     test_random_operations.py   layer 3: random user actions, checked against the invariants
 ```

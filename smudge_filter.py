@@ -21,14 +21,13 @@ import pointer_format
 import preflate_fallback
 import zippy_setup
 import zip_layout
-from utils.utils import calculate_sha256, repo_from_cwd
+from utils.utils import calculate_sha256, configure_logging, repo_from_cwd
 
 # Smudge only writes zips (zip_layout.py); reading them is the clean filter's job.
 METHOD_STORE = zip_layout.METHOD_STORE
 METHOD_DEFLATE = zip_layout.METHOD_DEFLATE
 
-log_path = Path.cwd() / "zippy_smudge.log"
-logging.basicConfig(filename=log_path, level=logging.DEBUG, format="%(asctime)s %(levelname)s: %(message)s")
+configure_logging("smudge")      # zippy_smudge.log, warnings only unless ZIPPY_LOG is set
 
 
 def _preflate_streams(parts: Dict[str, bytes], entries: List[Dict]) -> Dict[int, bytes]:
@@ -174,6 +173,9 @@ def recreate_docx(repo, ptr: "pointer_format.Pointer", path: str = "<unknown>"):
     if tree_oid not in repo:
         # Typically a `git pull origin <branch>`, which does not fetch the
         # parts container: fetch it now rather than fail the checkout.
+        # (libgit2 rescans the pack directory when a lookup misses, so the
+        # caller's handle - kept open by the long-running filter - sees the
+        # fetched packs too.)
         if parts_container.fetch_for_tree(repo, tree_oid):
             repo = pygit2.Repository(repo.path)
     try:
@@ -211,36 +213,42 @@ def recreate_docx(repo, ptr: "pointer_format.Pointer", path: str = "<unknown>"):
     logging.info(f"Smudged {path}: profile={ptr.profile}, tree={tree_oid}")
     # Debug printout to console; stderr because stdout carries the document.
     sys.stderr.write(f"[zippy smudge] {path}: profile={ptr.profile}\n")
-    sys.stdout.buffer.write(docx_bytes)
+    return docx_bytes
 
 
-def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else "<unknown>"
+def smudge_bytes(repo, path: str, data: bytes) -> bytes:
+    """
+    The document for `data`, the blob git hands the filter for `path`. Raises
+    instead of returning bytes that are not the committed document. Used by
+    the single-file filter below and by the long-running filter
+    (filter_process.py).
+    """
     logging.info(f"Smudging document: {path}")
-
-    # Read as BYTES and decide on the raw prefix. Git applies this filter to
-    # every path .gitattributes matches, which includes files committed BEFORE
-    # the attribute existed - those blobs are whole documents, not pointers.
-    # An earlier version of this read stdin in text mode and reassembled the
-    # lines. Anything that is not one of our pointers must be copied through
-    # byte for byte.
-    data = sys.stdin.buffer.read()
+    # Decide on the raw bytes. Git applies this filter to every path
+    # .gitattributes matches, which includes files committed BEFORE the
+    # attribute existed - those blobs are whole documents, not pointers, and
+    # are copied through byte for byte.
     if not pointer_format.is_pointer(data):
         logging.info("Not a zippy pointer (%d bytes); passing through unchanged", len(data))
-        sys.stdout.buffer.write(data)
-        return
-
+        return data
     try:
         ptr = pointer_format.parse(data.decode("utf-8"))
     except (pointer_format.PointerError, UnicodeDecodeError) as e:
         logging.error("Unreadable pointer for %s: %s", path, e)
-        sys.stderr.write(f"smudge_filter.py: {path}: {e}\n")
-        sys.exit(1)
+        raise ValueError(f"{path}: {e}") from e
+    return recreate_docx(repo, ptr, path)
 
+
+def main():
+    path = sys.argv[1] if len(sys.argv) > 1 else "<unknown>"
+    data = sys.stdin.buffer.read()
     try:
-        repo = repo_from_cwd()
-        zippy_setup.ensure_repo(repo.workdir or Path.cwd())     # once per repository
-        recreate_docx(repo, ptr, path)
+        if pointer_format.is_pointer(data):
+            repo = repo_from_cwd()
+            zippy_setup.ensure_repo(repo.workdir or Path.cwd())     # once per repository
+        else:
+            repo = None                                             # passed through, no repository needed
+        out = smudge_bytes(repo, path, data)
     except Exception as e:
         logging.exception(f"Unhandled exception: {e}")
         # Fail loudly. Exiting 0 with nothing on stdout makes git write a 0-byte
@@ -249,6 +257,8 @@ def main():
         # produce are not the bytes that were committed.
         sys.stderr.write(f"smudge_filter.py: failed to recreate {path}: {e}\n")
         sys.exit(1)
+    sys.stdout.buffer.write(out)
+
 
 if __name__ == "__main__":
     main()

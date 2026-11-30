@@ -49,10 +49,10 @@ def _repo_dir():
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
-def _filter_cmd(python: str, script: str) -> str:
+def _filter_cmd(python: str, script: str, arg: str = " %f") -> str:
     # Quoted inside the value: git runs it through sh, and a path with a space
     # in it (C:\Users\Test user\...) would otherwise split into two arguments.
-    return f'"{python}" "{EXT_DIR / script}" %f'
+    return f'"{python}" "{EXT_DIR / script}"{arg}'
 
 
 def install(args) -> int:
@@ -72,6 +72,9 @@ def install(args) -> int:
     scope = "--local" if local else "--global"
     for key, value in (("filter.zippy.clean", _filter_cmd(python, "clean_filter.py")),
                        ("filter.zippy.smudge", _filter_cmd(python, "smudge_filter.py")),
+                       # One process per git command instead of one per document;
+                       # git uses it in preference to clean/smudge (git 2.11+).
+                       ("filter.zippy.process", _filter_cmd(python, "filter_process.py", "")),
                        ("filter.zippy.required", "true"),
                        ("zippy.python", python)):
         _git("config", scope, key, value)
