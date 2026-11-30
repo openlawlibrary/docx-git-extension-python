@@ -49,6 +49,11 @@ def _repo_dir():
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
+def _uses_zippy(repo) -> bool:
+    import zippy_track
+    return bool(zippy_track.zippy_lines(repo))
+
+
 def _filter_cmd(python: str, script: str, arg: str = " %f") -> str:
     # Quoted inside the value: git runs it through sh, and a path with a space
     # in it (C:\Users\Test user\...) would otherwise split into two arguments.
@@ -80,7 +85,13 @@ def install(args) -> int:
         _git("config", scope, key, value)
     print(f"git zippy {VERSION}: filter configured ({'this repository' if local else '~/.gitconfig'}), "
           f"python {python}")
-    if repo:
+    # Set up the repository we are in only when it is asked for (--local) or
+    # the repository uses zippy. A global install run from an unrelated
+    # checkout (a script's cwd, the extension's own source) must not give it
+    # hooks and a refspec for a refs/zippy/parts its remote does not have:
+    # `git fetch` then fails. Other repositories set themselves up on their
+    # first filter run (zippy_setup.ensure_repo).
+    if repo and (local or _uses_zippy(repo)):
         import zippy_setup
         report = zippy_setup.setup_repo(repo, force)
         for k, v in report.items():

@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -84,8 +85,55 @@ def _launcher_dir(zippy: Path, bin_dir: Path) -> Path:
     return bin_dir
 
 
+def _repo_state(path: Path):
+    """What zippy could leave in a repository: its hooks, local config and
+    zippy refs. None when `path` is not in a git repository."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(path), *args], capture_output=True,
+                              text=True, env=env)
+
+    git_dir = git("rev-parse", "--absolute-git-dir")
+    if git_dir.returncode != 0:
+        return None
+    hooks = Path(git_dir.stdout.strip()) / "hooks"
+    return {
+        "git dir": git_dir.stdout.strip(),
+        "hooks": {p.name: p.read_bytes() for p in sorted(hooks.glob("*"))
+                  if p.is_file() and not p.name.endswith(".sample")} if hooks.is_dir() else {},
+        "config": git("config", "--local", "--list").stdout,
+        "refs": git("for-each-ref", "refs/zippy/", "refs/zippy-remotes/").stdout,
+    }
+
+
 @pytest.fixture(scope="session", autouse=True)
-def zippy_env(request, tmp_path_factory):
+def outside_repositories_untouched(request):
+    """Fails the run if it changed a repository outside the test directories:
+    the extension's own checkout (--zippy) or the one pytest was started in.
+    Each test works in its own temporary repositories; anything that sets up
+    or writes to the repository of the current directory instead (an install,
+    a filter or hook run with the wrong cwd or GIT_DIR) shows up here."""
+    watched = {}
+    for path in (Path(request.config.getoption("zippy")).resolve(), Path.cwd(),
+                 request.config.rootpath):
+        state = _repo_state(path)
+        if state is not None:
+            watched.setdefault(state["git dir"], (path, state))
+    yield
+    changed = []
+    for git_dir, (path, before) in watched.items():
+        after = _repo_state(path)
+        diff = [k for k in ("hooks", "config", "refs") if after is None or after[k] != before[k]]
+        if diff:
+            changed.append(f"{git_dir}: {', '.join(diff)} changed")
+    if changed:
+        pytest.fail("the test run changed a repository outside its temporary directories:\n  "
+                    + "\n  ".join(changed), pytrace=False)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def zippy_env(request, tmp_path_factory, outside_repositories_untouched):
     opt = request.config.getoption
     home = tmp_path_factory.mktemp("home")
     bin_dir = _launcher_dir(Path(opt("zippy")).resolve(), home / "bin")
