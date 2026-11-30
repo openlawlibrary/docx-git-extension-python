@@ -126,7 +126,7 @@ def iter_compress_msword(data: bytes, flush_offsets: tuple = ()):
                     raise RuntimeError(f'deflate failed: {rc} ({z.msg})')
                 produced = _CHUNK - z.avail_out
                 if produced:
-                    yield dst.raw[:produced]
+                    yield ctypes.string_at(dst, produced)
                 if flush == zlib.Z_FINISH:
                     if rc == Z_STREAM_END:
                         break

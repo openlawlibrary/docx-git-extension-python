@@ -105,7 +105,7 @@ def read_parts(repo, tree: pygit2.Tree) -> Dict[str, bytes]:
             if entry.filemode == pygit2.GIT_FILEMODE_TREE:
                 walk(repo[entry.id], path + "/")
                 continue
-            data = repo[entry.id].read_raw()
+            data = repo.odb.read(entry.id)[1]      # once; repo[oid].read_raw() reads twice
             ptr = lfs_parts.parse_pointer(data)
             if ptr is not None:
                 pending.setdefault(ptr, []).append(path)

@@ -192,13 +192,19 @@ def encode_name(raw: bytes) -> str:
     return "".join(chr(b) if b in _SAFE else f"%{b:02X}" for b in raw)
 
 
+_PLAIN_NAME_RE = re.compile(r"[\x21-\x24\x26-\x7e]+")
+_HEX2_RE = re.compile(r"[0-9A-F]{2}")
+
+
 def decode_name(text: str) -> bytes:
+    if _PLAIN_NAME_RE.fullmatch(text):      # the common case: nothing escaped
+        return text.encode("ascii")
     out, i = bytearray(), 0
     while i < len(text):
         c = text[i]
         if c == "%":
             h = text[i + 1:i + 3]
-            if not re.fullmatch(r"[0-9A-F]{2}", h):
+            if not _HEX2_RE.fullmatch(h):
                 raise PointerError(f"bad escape in entry name {text!r}")
             out.append(int(h, 16))
             i += 3
@@ -253,8 +259,12 @@ def encode_gaps(offsets) -> str:
     return ",".join(out)
 
 
+_GAPS_RE = re.compile(r"[1-9][0-9]*(,[1-9][0-9]*)*")
+_UINT_RE = re.compile(r"0|[1-9][0-9]*")
+
+
 def decode_gaps(text: str) -> Tuple[int, ...]:
-    if not re.fullmatch(r"[1-9][0-9]*(,[1-9][0-9]*)*", text):
+    if not _GAPS_RE.fullmatch(text):
         raise PointerError(f"bad break list {text!r}")
     total, out = 0, []
     for g in text.split(","):
@@ -265,7 +275,7 @@ def decode_gaps(text: str) -> Tuple[int, ...]:
 
 def _uint(bits):
     def parse(text):
-        if not re.fullmatch(r"0|[1-9][0-9]*", text) or int(text) >= 1 << bits:
+        if not _UINT_RE.fullmatch(text) or int(text) >= 1 << bits:
             raise PointerError(f"bad {bits}-bit value {text!r}")
         return int(text)
     return str, parse
@@ -301,6 +311,7 @@ FIELDS = [
     ("comment", ("cd", "comment"),          _BYTES),
 ]
 FIELD_KEYS = [k for k, _, _ in FIELDS]
+_DECODERS = {key: dec for key, _, (_, dec) in FIELDS}
 BREAK_KEYS = {"flush": BREAK_FULL, "breaks": BREAK_BLOCK}
 PREFLATE_KEY = "preflate"
 RAW_KEY = "raw"
@@ -332,10 +343,10 @@ def _field_values(e: Dict) -> Dict[str, str]:
     return vals
 
 
-def _entry_from_values(name_raw: bytes, vals: Dict[str, str], kind: int, offs,
+def _entry_from_values(name_raw: bytes, p: Dict, kind: int, offs,
                        preflate: Optional[bytes] = None, raw: bool = False,
                        profile: Optional[str] = None) -> Dict:
-    p = {key: dec(vals[key]) for key, _, (_, dec) in FIELDS}
+    """p: the decoded field values (DEFAULTS decoded once, plus the entry's own)."""
     flags = p["flags"]
     try:
         name = name_raw.decode("utf-8") if flags & 0x0800 else name_raw.decode("cp437")
@@ -435,6 +446,10 @@ def is_pointer(data: bytes) -> bool:
     return data.startswith(POINTER_MAGIC.encode("ascii"))
 
 
+_TREE_RE = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
+_HASH_RE = re.compile(r"[0-9a-f]{64}")
+
+
 def parse(text: str) -> Pointer:
     lines = [l.rstrip("\r") for l in text.split("\n")]
     if lines and lines[-1] == "":
@@ -488,6 +503,7 @@ def parse(text: str) -> Pointer:
             missing = [k for k in FIELD_KEYS if k not in defaults]
             if missing:
                 raise PointerError(f"line {n}: DEFAULTS lacks {', '.join(missing)}")
+            defaults = {k: _DECODERS[k](defaults[k]) for k in FIELD_KEYS}
         elif key == "ENTRY":
             if defaults is None:
                 raise PointerError(f"line {n}: ENTRY before DEFAULTS")
@@ -498,8 +514,8 @@ def parse(text: str) -> Pointer:
                 if not eq or k in seen:
                     raise PointerError(f"line {n}: bad ENTRY item {kv!r}")
                 seen.add(k)
-                if k in FIELD_KEYS:
-                    vals[k] = v
+                if k in _DECODERS:
+                    vals[k] = _DECODERS[k](v)
                 elif k in BREAK_KEYS:
                     if offs:
                         raise PointerError(f"line {n}: both flush and breaks")
@@ -527,9 +543,9 @@ def parse(text: str) -> Pointer:
     for key in ("TREE", "HASH", "PROFILE"):
         if key not in head:
             raise PointerError(f"pointer has no {key} line")
-    if not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", head["TREE"]):
+    if not _TREE_RE.fullmatch(head["TREE"]):
         raise PointerError(f"bad TREE {head['TREE']!r}")
-    if not re.fullmatch(r"[0-9a-f]{64}", head["HASH"]):
+    if not _HASH_RE.fullmatch(head["HASH"]):
         raise PointerError(f"bad HASH {head['HASH']!r}")
     if head["PROFILE"] == ORIGINAL_PROFILE:
         if entries or defaults is not None or archive or "FALLBACK" in head:
