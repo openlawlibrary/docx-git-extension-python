@@ -1,3 +1,4 @@
 __pycache__
 preflate-helper/target/
 .pytest_cache/
+*.log

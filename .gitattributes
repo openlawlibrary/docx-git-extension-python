@@ -1,0 +1,2 @@
+# The sh launcher must keep LF line endings, even with core.autocrlf=true.
+git-zippy text eol=lf
