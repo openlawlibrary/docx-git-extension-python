@@ -15,11 +15,11 @@ A git extension that stores zip-based documents (.docx, .odt, .epub) **unpacked*
 
 **Branch `wip/test-suite` (2026-11-19, not merged):** the test suite `tests/` (§7), the §4 container changes (optimistic non-sparse push, `safe_name`), the duplicate-part-names fix (§8.16) and `emf` dropped from the default `zippy-lfs` list.
 
-- `.gitignore`: add `*.log`.
-- New `.gitattributes` in the extension, so `core.autocrlf=true` never gives the sh launcher CRLF:
-  ```
-  git-zippy text eol=lf
-  ```
+**Committed on `wip/test-suite` (2026-11-30, not merged, not pushed):**
+- `7b4c535` the long-running filter (§4 "Long-running filter"): `filter_process.py`, `clean_bytes`/`smudge_bytes` split out of the filters' `main`, `filter.zippy.process` in `git zippy install`, thread-safe lazy init in `block_breaks.load_libz` and `preflate_fallback.helper_path`, `tests/integration/test_filter_process.py`, `tests/perf/bench_filter.py`; delayed checkout off by default (`ZIPPY_JOBS=1`), filter logs warnings only (`ZIPPY_LOG`), the opt-in process pool (`ZIPPY_POOL=process`, §8.22).
+- `9661913` the 2026-11-25 speed-ups (§8.22): parts read once, `ctypes.string_at`, DEFAULTS decoded once per pointer.
+- `feb13f6` user documentation in `docs/` (Diátaxis). It calls the product "zippygit"; `CLAUDE.md` and the launcher say `git-zippy`: to settle.
+- `c88da04` `*.log` in `.gitignore`; `.gitattributes` with `git-zippy text eol=lf`.
 
 ## 3. How it works
 
@@ -29,6 +29,7 @@ git commit   -> post-commit hook : add the commit's parts trees to refs/zippy/pa
 git push     -> pre-push hook    : pointers have trees? push the container FIRST, non-sparse (fetch + union-merge + retry only if rejected), then the branch; then git lfs pre-push
 git checkout -> smudge  : parse pointer -> repo[TREE] (fetch container if missing) -> extract (LFS) -> rebuild once -> sha256 == HASH or exit 1, no file
 ```
+clean and smudge run in one `filter_process.py` per git command (`filter.zippy.process`); `filter.zippy.clean`/`smudge` stay configured for git < 2.11.
 
 | File | Role |
 |---|---|
@@ -36,8 +37,9 @@ git checkout -> smudge  : parse pointer -> repo[TREE] (fetch container if missin
 | `zippy_cli.py` | `install [--local] [--python P] [--force]`, `uninstall`, `env`, `track`, `untrack`, `version`, `verify [REV]`, `sync [REMOTE]`, `hook post-commit|pre-push` |
 | `zippy_setup.py` | per-repository setup on the first filter run (hooks, fetch refspec), `SETUP_VERSION = "2"` |
 | `zippy_track.py` | `.gitattributes` lines |
-| `clean_filter.py` | `kept_pointer` (fast path), `plan_document`, `_choose_profile`, `store_document` |
-| `smudge_filter.py` | `recreate_docx`, `build_docx_bytes`, `profile_for` |
+| `clean_filter.py` | `clean_bytes`, `kept_pointer` (fast path), `plan_document`, `_choose_profile`, `store_document` |
+| `smudge_filter.py` | `smudge_bytes`, `recreate_docx`, `build_docx_bytes`, `profile_for` |
+| `filter_process.py` | long-running filter (`filter.zippy.process`): pkt-line protocol, delayed checkout in threads |
 | `zip_layout.py` | the one zip writer (clean's byte check and smudge), reserved `.zippy/` paths, `safe_name` |
 | `pointer_format.py` | pointer spec, writer, parser |
 | `compression_profiles.py` | profiles, `accepts(profile, shape)`, `fittable`, `is_available` |
@@ -95,14 +97,14 @@ Rejected: a token-listing tier (the 2025 `fallback_compressor.py`): larger than 
 
 ### Parts container
 One ref `refs/zippy/parts`: commit -> tree `ab/cd/<parts tree oid>`. Append-only, merged by union, never conflicts. Fetch refspec `+refs/zippy/parts:refs/zippy-remotes/<remote>/parts`; smudge fetches the container on demand.
-- **pre-push (changed 2026-11-17, not committed yet):** pushes the container straight away; only when that push is rejected (the remote container moved) does it fetch, union-merge (with a fresh pygit2 handle - an object read through the pre-fetch handle can fail with "object not found") and retry, up to 3 times. No `ls-remote`/fetch on the common path.
+- **pre-push (changed 2026-11-17, committed `7a9ecc5`):** pushes the container straight away; only when that push is rejected (the remote container moved) does it fetch, union-merge (with a fresh pygit2 handle - an object read through the pre-fetch handle can fail with "object not found") and retry, up to 3 times. No `ls-remote`/fetch on the common path.
 - **The container push runs with `-c pack.useSparse=false`.** git's default since 2.27 (sparse) treats an object as already on the remote only if the remote has it *at the same path*. In this layout every version moves a document's unchanged parts to a new path, so a sparse push re-sends all of them. Measured on 10-A909 (2 MB + 780 KB images, not in LFS), one-char edit: 2.92 MiB sparse vs 8.59 KiB non-sparse (real push). The non-sparse walk visits everything the container holds: 0.12 s at 10k parts trees, 0.23 s at 30k, 0.99 s at 100k (packed, warm cache) - linear, ~3 s extrapolated at 300k.
 - **Fetch has the same issue and the client cannot fix it:** a plain git server with default config sent 3,058,534 bytes for that edit; with `pack.useSparse=false` on the server 8,798; a server repacked with a bitmap (GitHub-like) 8,563. GitHub not verified; a self-hosted server should set `pack.useSparse=false` or keep bitmaps.
 - The changed part itself is always sent whole (no delta: thin-pack bases are path-based too).
 - Identical documents (same content, any name or branch) give the same parts tree oid, so the container holds them once; identical parts of different documents are single blobs too. The container path depends only on content, never on the document's name.
 - What zippy puts in `.git`: `refs/zippy/parts`, `refs/zippy-remotes/<remote>/parts`, the `post-commit` and `pre-push` hooks, the fetch refspec and `filter.zippy.*` config, and the objects (parts trees, blobs; images under `.git/lfs/objects`). Nothing else. The filters' logs (`zippy_clean.log`, `zippy_smudge.log`) are written into the working tree; decided 2026-11-19 to keep them there.
 - `git fetch` downloads every object reachable from the fetched refs, not only the refs (§8.12).
-- `safe_name` (changed 2026-11-16, not committed yet) also rejects `.git`, `.gitmodules` and their NTFS/HFS spellings: GitHub's fsck would reject a push containing them.
+- `safe_name` (changed 2026-11-16, committed `7a9ecc5`) also rejects `.git`, `.gitmodules` and their NTFS/HFS spellings: GitHub's fsck would reject a push containing them.
 - **Considered and rejected (2026-11-16/17):** a `docs/<document path>/` layout with an oid `index/` (push ~1 KB in constant time, sparse works; rejected for the more complex three-way merge, the index, larger loose objects before gc, and a misleading "latest from any branch" view; prototype measured 1,078 bytes per one-char edit); one container ref per branch (git-style conflicts, but GitHub-side PR merges run no hooks); a hash of the document path (no gain over the path); repacking or bitmaps before push (bitmaps help only when the remote's container tip is in the bitmapped pack, which it usually is not); one ref per document (`refs/zippy/docs/<path>`: ref names can't hold every file name - spaces, `..`, `.lock`, trailing dots; loose ref files hit Windows path limits and case folding; every ref is advertised on each fetch and push, 30k+ refs; no atomic update of many refs).
 
 ### Install model (like git-lfs)
@@ -132,6 +134,26 @@ When the bytes being cleaned are the ones the index's pointer for that path desc
 - Safe because HASH is the sha256 of the exact document bytes, the pointer was verified when it was made, and smudge still checks every rebuild against HASH. An edited document has another hash; a conflicted path has no stage-0 entry.
 - Consequence: after an upgrade that chooses other profiles, unchanged documents keep their pointers (nothing shows as modified). To re-clean everything: `ZIPPY_FULL_CLEAN=1 git add --renormalize .`
 - Tests: `tests/integration/test_clean.py` (a valid hand-made pointer is kept, `ZIPPY_FULL_CLEAN=1` replaces it; a `zippy-lfs` change still re-splits, both ways).
+
+### Long-running filter (done 2026-11-20, committed `7b4c535`)
+`git zippy install` sets `filter.zippy.process` = `"<python>" "<ext>/filter_process.py"`; git prefers it to clean/smudge (git 2.11+). One Python process per git command instead of one per document: imports, pygit2 and the repository handle are paid once. The per-file work is unchanged (`clean_filter.clean_bytes`, `smudge_filter.smudge_bytes`).
+- Protocol: gitattributes(5) "Long Running Filter Process", version 2, capabilities clean, smudge, delay. A reply is built completely before its first byte is sent. Per-file errors answer `status=error` (git fails that path, as with exit 1). fd 1 is moved to a private descriptor and pointed at stderr, so a stray print or subprocess cannot corrupt the stream.
+- Logs (changed 2026-11-23): `zippy_clean.log` / `zippy_smudge.log` in the working tree as before, but warnings and errors only, and the file is created on the first message (a quiet run leaves none). `ZIPPY_LOG=info|debug` brings the detail back (`utils.configure_logging`, also used by the single-file filters). At DEBUG the 20k-document repository grew 166 MB of logs after one add and a few checkouts.
+- Delayed checkout - **opt-in since 2026-11-23** (`ZIPPY_JOBS=N`, N > 1; default 1 = delay not offered to git). On the 20k real documents (§8.22) 8 threads made a full checkout 2.3x slower (387 s vs 168 s) and used 6x the real memory (557 vs 90 MB anonymous): the parts are small (~10 KB, ~100-200 us of C work per pygit2 read or deflate call, Python in between), so threads mostly hand the GIL back and forth: measured 1.0x for pygit2 reads and 0.4x for the msword compressor with 8 threads, though the compressor scales 4.6x on 200 KB parts (profile analysis in the 20k report, §8.22); the best setting found was only 10% faster than serial. The 64 KiB threshold and the corpus gain below came from 36 large documents and do not carry over. A process pool (each with its own repository) is the candidate if parallel checkout is wanted in Python; in Rust, threads.
+- How it works when enabled (git offers `can-delay=1` on checkout, clone, reset --hard, switch): a document whose parts tree is local and whose parts total >= 64 KiB (`ZIPPY_DELAY_MIN`) is rebuilt in a thread pool and handed over when git asks (`list_available_blobs`). Each thread has its own pygit2 handle.
+- Not delayed: a missing parts tree (smudge fetches the container; parallel fetches raced - a small fetch writes loose objects one by one, and another worker read a root tree whose subtrees were not written yet: found by the suite); documents under 64 KiB of parts (delaying costs ~0.5 ms each, more than a small rebuild: 300 small documents 0.37 s serial, 0.51 s all delayed; corpus 1.25 s at 64 KiB, 1.92 s at 256 KiB because LFS images count only as pointers).
+- Memory: git sends every smudge request before collecting any delayed blob, so finished documents wait; past 256 MiB (`ZIPPY_DELAY_MEMORY`) they wait in a temporary folder `.git/zippy-delayed-*`, removed when the process ends.
+- Behaviour difference: when one document fails, delayed checkout still writes the others; without delay git 2.34 stops at the first failed file.
+- Measured 2026-11-20 (`tests/perf/bench_filter.py --small 300 --corpus playground/inputs`, median of 3, Linux/WSL, 12 cores, git 2.34.1). Seconds, single-file filters / process / process with delay (8 threads, now opt-in):
+
+  | | 300 small (1.1 MB) | 36 corpus (122 MB) |
+  |---|---|---|
+  | `git add -A` (full clean) | 25.5 / 0.80 / 0.80 | 9.8 / 6.8 / 6.8 |
+  | `git status` after touching all (fast path) | 24.6 / 0.23 / 0.23 | 3.1 / 0.31 / 0.31 |
+  | `git checkout -- .` (smudge) | 23.6 / 0.37 / 0.38 | 5.2 / 2.3 / 1.25 |
+
+  ~80 ms of start-up per document is gone: 30-100x for small documents; at 30k documents the §10 estimate of ~50 minutes for a full checkout or a `git status` after every mtime changed becomes about 25-40 s of filter time in Python. Clean of large documents is compute-bound (profile fitting) and gains only the start-up; it has no parallel mode in the protocol (git cleans one file at a time).
+- Tests: `tests/integration/test_filter_process.py` runs many documents (edit, switch, reset --hard, checkout of deleted files, status after touch, fresh clone) and a failing document in four modes: as installed (no delay), every document delayed (`ZIPPY_JOBS=4 ZIPPY_DELAY_MIN=0`), delayed and spilled (`ZIPPY_DELAY_MEMORY=0`), single-file filters (a `GIT_CONFIG_GLOBAL` without `filter.zippy.process`; an empty `-c filter.zippy.process=` does not fall back, git then fails). The rest of the suite runs the process filter as installed. `test_logs_only_on_request`: no log file by default, detail with `ZIPPY_LOG=debug`.
 
 ## 5. Constraints
 
@@ -239,6 +261,12 @@ Not yet run on Windows. Proposed but not implemented - the ones expected to fail
     ```
     The decision changes the parts tree and so the pointer, so it must depend only on the part's bytes and constants of the extension: not on the zip entry's compressed size (producers differ - 10-A909 stores its PNGs, test5 deflates them - and the same image in two documents would split differently, losing dedupe), not on whatever zlib is installed. Byte entropy (histogram, one pass) is deterministic when computed with integers or a fixed table near the threshold. Like profile names, the rule is part of the format: never changed in place.
 21. **Clean fast path - done 2026-11-20** (§4).
+22. **20k real documents, offline (2026-11-23).** The 20,187 `.docx` of a private legal-document repository (not to be named or committed here; copies and results in `~/new_workspace/zippy-dc-offline/`, `REPORT.md` there; nothing pushed, no remote). All round-trip byte-identical, per document and through git (add, commit, verify, checkout, `file://` clone); git's pointers equal the per-document ones (deterministic). 0 stored whole, 0 raw. Profiles: msword 17,828, sharepoint-fast 1,906, python-docx 278, infozip-9 106, word-web-fast 62, word-web 7. Per document: clean median 20 ms / max 1.4 s, smudge 14 ms / 0.6 s, peak RSS 57 MB / max 128 MB. Through git, after the two fixes (no delay, quiet logs): add 210 s, commit 2.3 s, verify 1.3 s, status after touching all 27 s, checkout 146 s / 193 MB (before: 378 s / 729 MB with 8 threads and DEBUG logs, see §4), `file://` clone 279 s (before 495 s), gc 101 s; 896 MB of documents -> 277 MB pack + 23.5 MB LFS. Open from it:
+    - 2,107 documents (10%) need preflate for some part, 1,671 of them sharepoint-fast (88% of that profile's documents, mostly `word/document.xml`); corrections are tiny (median 64 B), so the profile looks like a near miss for this producer. Improving it removes most of the helper dependency.
+    - Profile (cProfile, one thread, 2,045 documents): smudge 8.6 ms/document = 45% reading parts from git (each part read twice: `repo[oid].read_raw()`; `repo.odb.read(oid)` once is 34% faster, ~15% of smudge), 21% Word's deflate (91% inside zlib, as fast as Python's zlib), ~8% pointer parsing. Full clean 9.5 ms/document: trial compressions and block scans ~40%, writing loose objects 20%. Fast path 1.3 ms/document, ~40% pointer parsing (regex-heavy).
+    - Quick wins done 2026-11-25 (committed `9661913`): parts read once (`odb.read`), `ctypes.string_at` in the msword loop, `pointer_format.parse` decodes DEFAULTS once per pointer (2.8x faster parse, equal results on all 20k pointers). Re-run from scratch, same pointers: checkout 146 -> 116 s, clone 279 -> 236 s, status after touching all 27 -> 24.5 s; old and new code alternating on one repository: checkout -19%, status -21%, clean unchanged.
+    - Process pool experiment 2026-11-26 (committed `7b4c535`, opt-in `ZIPPY_JOBS=N ZIPPY_POOL=process`: spawned workers, each with its own repository): full checkout 131-153 s serial, 313 s with 8 threads, 89 / 59 / 41 / 42 s with 2 / 4 / 8 / 12 processes (3.4x at 8), byte-identical; summed RSS 3.1 GB at 8 (shared pack mappings counted per process). So reads and deflate do scale without the GIL; it is the case for Rust threads. Test mode `processes` in `test_filter_process.py`. VS Code's git extension runs `git status -uall` with the global (single-file) filters in every repository under the workspace and re-cleans every rewritten document: keep measurement repositories outside it.
+    - Remote measurements (push, fetch, clone against GitHub/LFS) to do.
 
 ## 9. Working agreements (from the 2026-11-18 session review)
 - State the deciding priorities before a design is built (e.g. "repo size, UX and performance; not network"); compare options against them first. The `docs/<path>` layout was built and reverted for lack of this.
@@ -249,8 +277,8 @@ Not yet run on Windows. Proposed but not implemented - the ones expected to fail
 
 ## 10. Rust rewrite (agreed, not started)
 - One `git-zippy` binary including the helper, prebuilt per platform; hooks call `git zippy` via PATH.
-- Long-running filter (`filter.zippy.process`). Today `filter.zippy.clean` and `filter.zippy.smudge` are single-file filters: git starts one Python process per document, and each one imports Python and pygit2 and opens the repository again (the ~0.13 s below). With `filter.zippy.process` git starts one process per git command and sends it every file over the long-running filter protocol: repository opened once; delayed checkout for parallel smudge. Measured 2026-11-19: clean 0.09-0.14 s and smudge 0.08-0.10 s for a small document, mostly start-up; at 30k documents a full checkout, or `git status` after every mtime changed, is ~50 minutes serially in Python.
+- Long-running filter (`filter.zippy.process`): done in Python 2026-11-20 (§4 "Long-running filter", with measurements); the Rust binary keeps the same protocol and the delay rules (only local trees, a size threshold, spill past a memory budget), and can make delay the default since its threads run in parallel - re-measure on the 20k set (§8.22). Before it: clean 0.09-0.14 s and smudge 0.08-0.10 s for a small document, mostly start-up; at 30k documents a full checkout, or `git status` after every mtime changed, ~50 minutes serially.
 - zlib (libz-sys, static) incl. deflateTune for msword; zlib-ng 2.2 for word-web.
 - Generic zlib parameter search before preflate (pointers that don't depend on a preflate version); per-tier counts in the clean log for the 30k scan; cache keyed by part sha256 + profile; zip64. (In-memory unpack and rebuild is already done in Python.)
 - Only if the scan shows a need: preflate after trimming trailing bytes or junk padding bits; Huffman tables + matches without literals for streams preflate rejects; a port of Info-ZIP's deflate (-1/-3, images at -6).
-- Reference: an Aspose 17 MB document takes ~2.2 s to clean and ~1.4 s to smudge; ~0.13 s per document is Python and pygit2 start-up.
+- Reference: an Aspose 17 MB document takes ~2.2 s to clean and ~1.4 s to smudge; ~0.13 s per document was Python and pygit2 start-up (gone with the long-running filter).
