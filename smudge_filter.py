@@ -19,6 +19,7 @@ import lfs_parts
 import parts_container
 import pointer_format
 import deduce
+import other_methods
 import preflate_fallback
 import zippy_setup
 import zip_layout
@@ -33,14 +34,14 @@ configure_logging("smudge")      # zippy_smudge.log, warnings only unless ZIPPY_
 
 def _preflate_streams(parts: Dict[str, bytes], entries: List[Dict]) -> Dict[int, bytes]:
     """Deflate streams rebuilt from fallback corrections, keyed by id(entry)."""
-    todo = [e for e in entries if e['policy'].get('preflate') is not None
+    todo = [(n, e) for n, e in enumerate(entries) if e['policy'].get('preflate') is not None
             and e['lfh']['method'] == METHOD_DEFLATE and not e['is_dir']]
     if not todo:
         return {}
-    pairs = [(_part(parts, e['name']), e['policy']['preflate']) for e in todo]
+    pairs = [(_part(parts, zip_layout.entry_path(n, e)), e['policy']['preflate']) for n, e in todo]
     streams = preflate_fallback.recreate(pairs)
     logging.info(f"Fallback rebuilt {len(streams)} deflated entries with preflate")
-    return {id(e): s for e, s in zip(todo, streams)}
+    return {id(e): s for (_, e), s in zip(todo, streams)}
 
 
 def _part(parts: Dict[str, bytes], name: str) -> bytes:
@@ -51,7 +52,7 @@ def _part(parts: Dict[str, bytes], name: str) -> bytes:
 
 
 def build_docx_bytes(parts: Dict[str, bytes], entries: List[Dict], profile: Dict,
-                     archive_comment: bytes = b"") -> bytes:
+                     archive_comment: bytes = b"", layout: bool = False) -> bytes:
     """
     Build the archive in memory from the parts ({path in the parts tree:
     bytes}) and the pointer's entry list (zip_layout.write_archive lays it out).
@@ -61,14 +62,22 @@ def build_docx_bytes(parts: Dict[str, bytes], entries: List[Dict], profile: Dict
     patch when residual=1), or - raw=1 - copied from .zippy/raw/.
     """
     rebuilt = _preflate_streams(parts, entries)
+    index = {id(e): n for n, e in enumerate(entries)}
 
     def part(ent):
         name, lfh, pol = ent['name'], ent['lfh'], ent['policy']
+        n = index[id(ent)]
         if ent['is_dir']:
             return zip_layout.dir_data(lfh['method']), 0, 0
-        raw = _part(parts, name)
+        if pol.get('opaque'):
+            return _part(parts, zip_layout.opaque_path(n)), 0, 0
+        raw = _part(parts, zip_layout.entry_path(n, ent))
         crc32 = zlib.crc32(raw) & 0xFFFFFFFF
-        if lfh['method'] == METHOD_STORE:
+        if pol.get('codec'):
+            comp = other_methods.compress(pol['codec'], raw)
+            if pol.get('residual'):
+                comp = deduce.apply_patch(comp, _part(parts, zip_layout.residual_path(n, ent)))
+        elif lfh['method'] == METHOD_STORE:
             comp = raw
         elif lfh['method'] != METHOD_DEFLATE:
             raise ValueError(f'Unsupported method {lfh["method"]} for {name}')
@@ -77,7 +86,7 @@ def build_docx_bytes(parts: Dict[str, bytes], entries: List[Dict], profile: Dict
         elif pol.get('deflate'):
             comp = deduce.compress(raw, deduce.parse_model(pol['deflate'], pol.get('events') or ''))
             if pol.get('residual'):
-                comp = deduce.apply_patch(comp, _part(parts, f"{zip_layout.RESIDUAL_DIR}/{name}"))
+                comp = deduce.apply_patch(comp, _part(parts, zip_layout.residual_path(n, ent)))
         elif id(ent) in rebuilt:
             comp = rebuilt[id(ent)]
         else:
@@ -90,7 +99,11 @@ def build_docx_bytes(parts: Dict[str, bytes], entries: List[Dict], profile: Dict
                 pol.get('flush_offsets', ()))
         return comp, crc32, len(raw)
 
-    return zip_layout.write_archive(entries, part, archive_comment)
+    if not layout:
+        return zip_layout.write_archive(entries, part, archive_comment)
+    regions: list = []
+    written = zip_layout.write_archive(entries, part, archive_comment, regions)
+    return zip_layout.apply_layout(written, regions, _part(parts, zip_layout.LAYOUT))
 
 
 def read_parts(repo, tree: pygit2.Tree) -> Dict[str, bytes]:
@@ -204,7 +217,8 @@ def recreate_docx(repo, ptr: "pointer_format.Pointer", path: str = "<unknown>"):
         docx_bytes = _part(parts, zip_layout.ORIGINAL)
     else:
         docx_bytes = build_docx_bytes(parts, ptr.entries, profile_def,
-                                      ptr.archive.get('comment', b''))
+                                      ptr.archive.get('comment', b''),
+                                      bool(ptr.archive.get('layout')))
     sha = calculate_sha256(docx_bytes)
     logging.info(f"Emit profile: {ptr.profile}, sha={sha}")
 

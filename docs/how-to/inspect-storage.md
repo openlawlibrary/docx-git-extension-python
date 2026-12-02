@@ -32,7 +32,19 @@ Parts with a residual, the closest model plus a patch (larger when no model come
 git grep -c --cached ' residual=1'
 ```
 
-Documents stored whole, as plain git would (largest):
+Parts kept as their stored bytes because they can't be unpacked (encrypted, unsupported method):
+
+```bash
+git grep -c --cached ' opaque=1'
+```
+
+Documents with a layout patch (zip64, extra bytes, disagreeing headers; small):
+
+```bash
+git grep -l --cached 'layout=1'
+```
+
+Files stored whole because they aren't readable zips, as plain git would (largest):
 
 ```bash
 git grep -l --cached '^PROFILE original'

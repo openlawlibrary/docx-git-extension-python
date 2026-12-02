@@ -192,15 +192,20 @@ def test_not_a_zip_still_checks_out(pushed_repo):
 def test_zip_structure(pushed_repo):
     """Every zip checks out byte-identical, stored the way the pointer spec
     says: described by the pointer (a profile, a deduced compressor model,
-    preflate, or a model plus a residual), or whole (CLAUDE.md §4, "Fallback
-    and last resort"). No part is ever kept as its compressed bytes."""
-    expect = pushed_repo.config["expect"]
+    preflate, or a model plus a residual; odd layouts by the layout patch,
+    unusable names under .zippy/part/), or whole only when it is not a
+    readable zip (CLAUDE.md §4, "Fallback and last resort"). Only a part that
+    cannot be unpacked at all is kept as its stored bytes."""
+    expect = set(pushed_repo.config["expect"].split())
     text = pushed_repo.publisher.pointer_text("HEAD", "odd.docx").decode()
     profile = pushed_repo.publisher.pointer("HEAD", "odd.docx")["PROFILE"]
-    assert (profile == "original") == (expect == "original"), f"PROFILE {profile}, expected {expect}"
+    assert (profile == "original") == ("original" in expect), f"PROFILE {profile}, expected {expect}"
     assert " raw=1" not in text, text
-    assert (" residual=1" in text) == (expect == "residual"), text
-    if expect == "deduced":
+    marks = {"residual": " residual=1", "part": " part=", "codec": " codec=",
+             "opaque": " opaque=1", "layout": "layout=1"}
+    for what, mark in marks.items():
+        assert (mark in text) == (what in expect), f"{what}: {text}"
+    if "deduced" in expect:
         assert " deflate=" in text and " preflate=" not in text, text
     checks.check_fresh_clone(pushed_repo)
 

@@ -35,6 +35,6 @@ The gain is largest for documents that change often and in small ways, such as l
 
 After a full `git gc`, plain git can find some deltas between versions too, so the difference at rest narrows. It stays large when the program saving the document changes, which changes how everything is compressed, and on the way there: before gc, and in what each push transfers.
 
-The benefit is smallest for documents that are mostly media, since images are already compressed and gain nothing from unpacking. Documents whose zip zippygit can't describe are stored whole and cost what they would in plain git.
+The benefit is smallest for documents that are mostly media, since images are already compressed and gain nothing from unpacking. Parts that can't be unpacked (encrypted, or an unsupported compression method) and files that aren't readable zips are kept as they are and cost what they would in plain git.
 
 zippygit also adds work: every `git add` of a document unpacks and analyses it, and every checkout rebuilds it.

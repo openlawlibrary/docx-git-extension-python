@@ -69,8 +69,11 @@ LINES
                             smudge rebuilds only with exactly this version.
     ARCHIVE <k=v ...>       Only when the zip itself has something to record:
                             comment = the archive comment (EOCD record), as a
-                            byte string like lextra. Room for other zip-level
-                            fields later.
+                            byte string like lextra; layout=1 = the zip has
+                            bytes these lines cannot describe (extra bytes,
+                            zip64 records, headers that disagree): the patch
+                            that turns the rebuilt archive into the original
+                            is at .zippy/layout (zip_layout.make_layout).
     DEFAULTS <k=v ...>      Every entry field, with the value most entries have.
     ENTRY <name> [k=v ...]  One per zip entry, in archive order, listing only the
                             fields that differ from DEFAULTS, plus its breaks.
@@ -110,12 +113,20 @@ ENTRY FIELDS (all decimal unless noted)
              exactly; .zippy/residual/<entry name> in the parts tree holds the
              patch (deduce.make_patch) that turns one into the other. Only the
              bytes the model gets wrong are stored.
+    codec    a bzip2 or LZMA entry: the model that rebuilds it
+             (other_methods.py), e.g. bzip2-9; may carry residual=1.
+    part     part=<n> (n = the entry's position, from 0): the plain part is at
+             .zippy/part/<n>[.ext], because its name cannot be a path in the
+             tree (unsafe, ours, a duplicate, or another part's folder).
+    opaque   opaque=1: the entry cannot be unpacked (encrypted, an unknown
+             method, a damaged stream); its stored bytes are at
+             .zippy/opaque/<n>, copied back as they are.
     raw      raw=1 (read, no longer written): the original compressed bytes
              at .zippy/raw/<entry name>, copied back as they are.
 
-    An entry has at most one of flush/breaks, preflate, deflate and raw;
-    profile only goes with flush or breaks, events and residual only with
-    deflate.
+    An entry has at most one of flush/breaks, preflate, deflate, codec, opaque
+    and raw; profile only goes with flush or breaks, events only with deflate,
+    residual only with deflate or codec.
 
     flush and breaks are GAPS: the first number is the offset from the start
     of the part, every next one the distance from the previous. An edit in the
@@ -329,6 +340,10 @@ PREFLATE_KEY = "preflate"
 RAW_KEY = "raw"
 PROFILE_KEY = "profile"
 DEFLATE_KEY = "deflate"
+CODEC_KEY = "codec"
+PART_KEY = "part"
+OPAQUE_KEY = "opaque"
+_CODEC_RE = re.compile(r"bzip2-[1-9]|lzma-[0-9]e?-[0-9a-f]{8,64}")
 EVENTS_KEY = "events"
 RESIDUAL_KEY = "residual"
 _DEFLATE_RE = re.compile(r"(zlib|ng)-[0-9]-[1-9]-(9|1[0-5])-[0-4]")
@@ -401,11 +416,18 @@ def _most_common(values: List[str]) -> str:
 
 # --- whole pointer ----------------------------------------------------------------
 
-ARCHIVE_KEYS = {"comment": _BYTES}
+def _flag(v):
+    if v != "1":
+        raise PointerError(f"bad flag value {v!r}")
+    return True
+
+
+ARCHIVE_KEYS = {"comment": _BYTES, "layout": (lambda b: "1", _flag)}
 
 
 def write(tree_oid: str, doc_hash: str, profile: str, entries: List[Dict],
-          fallback: Optional[str] = None, archive_comment: bytes = b"") -> str:
+          fallback: Optional[str] = None, archive_comment: bytes = b"",
+          layout: bool = False) -> str:
     """
     The pointer text. `entries` use the structure parse() returns; `profile`
     is a profile name or FALLBACK_PROFILE. `fallback` names the tool and
@@ -426,9 +448,11 @@ def write(tree_oid: str, doc_hash: str, profile: str, entries: List[Dict],
              f"TREE {tree_oid}",
              f"HASH {doc_hash}",
              f"PROFILE {profile}"] + ([f"FALLBACK {fallback}"] if fallback else []) + (
-             [f"ARCHIVE comment={encode_bytes(archive_comment)}"] if archive_comment else []) + [
+             ["ARCHIVE " + " ".join(([f"comment={encode_bytes(archive_comment)}"]
+                                     if archive_comment else []) + (["layout=1"] if layout else []))]
+             if archive_comment or layout else []) + [
              "DEFAULTS " + " ".join(f"{k}={defaults[k]}" for k in FIELD_KEYS)]
-    for e, r in zip(entries, rows):
+    for n, (e, r) in enumerate(zip(entries, rows)):
         parts = [encode_name(e["name_raw"])]
         parts += [f"{k}={r[k]}" for k in FIELD_KEYS if r[k] != defaults[k]]
         pol = e["policy"]
@@ -461,8 +485,25 @@ def write(tree_oid: str, doc_hash: str, profile: str, entries: List[Dict],
                 parts.append(f"{EVENTS_KEY}={pol['events']}")
             if pol.get("residual"):
                 parts.append(f"{RESIDUAL_KEY}=1")
+        elif pol.get("codec"):
+            if (not _CODEC_RE.fullmatch(pol["codec"]) or pol["flush_offsets"] or pol.get("events")
+                    or pol.get("preflate") is not None or pol.get("raw") or pol.get("profile")):
+                raise PointerError(f"bad codec for entry {e['name']!r}")
+            parts.append(f"{CODEC_KEY}={pol['codec']}")
+            if pol.get("residual"):
+                parts.append(f"{RESIDUAL_KEY}=1")
         elif pol.get("events") or pol.get("residual"):
-            raise PointerError(f"events or residual without a deflate model for {e['name']!r}")
+            raise PointerError(f"events or residual without a model for {e['name']!r}")
+        if pol.get("opaque"):
+            if (pol["flush_offsets"] or pol.get("preflate") is not None or pol.get("raw")
+                    or pol.get("profile") or pol.get("deflate") or pol.get("codec")
+                    or pol.get("part") is not None):
+                raise PointerError(f"opaque entry {e['name']!r} has other attributes")
+            parts.append(f"{OPAQUE_KEY}=1")
+        if pol.get("part") is not None:
+            if pol["part"] != n:
+                raise PointerError(f"part={pol['part']} on entry {n}")
+            parts.append(f"{PART_KEY}={n}")
         lines.append("ENTRY " + " ".join(parts))
     return "\n".join(lines) + "\n"
 
@@ -542,6 +583,7 @@ def parse(text: str) -> Pointer:
             name, *items = rest.split(" ")
             vals, kind, offs, seen, pre, raw, prof = dict(defaults), BREAK_NONE, (), set(), None, False, None
             dfl, evs, resid = None, "", False
+            codec, part, opaque = None, None, False
             for kv in items:
                 k, eq, v = kv.partition("=")
                 if not eq or k in seen:
@@ -576,16 +618,34 @@ def parse(text: str) -> Pointer:
                     if v != "1":
                         raise PointerError(f"line {n}: bad residual value {v!r}")
                     resid = True
+                elif k == CODEC_KEY:
+                    if not _CODEC_RE.fullmatch(v):
+                        raise PointerError(f"line {n}: bad codec {v!r}")
+                    codec = v
+                elif k == PART_KEY:
+                    if v != str(len(entries)):
+                        raise PointerError(f"line {n}: part={v} is not this entry's position")
+                    part = len(entries)
+                elif k == OPAQUE_KEY:
+                    if v != "1":
+                        raise PointerError(f"line {n}: bad opaque value {v!r}")
+                    opaque = True
                 else:
                     unknown(f"ENTRY key {k!r}")
-            if sum((pre is not None, bool(offs), raw, dfl is not None)) > 1:
-                raise PointerError(f"line {n}: more than one of flush/breaks, preflate, deflate, raw")
-            if prof is not None and (pre is not None or raw or dfl is not None):
-                raise PointerError(f"line {n}: profile with preflate, deflate or raw")
-            if dfl is None and (evs or resid):
-                raise PointerError(f"line {n}: events or residual without deflate")
-            entries.append(_entry_from_values(decode_name(name), vals, kind, offs, pre, raw, prof,
-                                              dfl, evs, resid))
+            if sum((pre is not None, bool(offs), raw, dfl is not None, codec is not None,
+                    opaque)) > 1:
+                raise PointerError(f"line {n}: more than one of flush/breaks, preflate, deflate, "
+                                   f"codec, opaque, raw")
+            if prof is not None and (pre is not None or raw or dfl is not None or codec or opaque):
+                raise PointerError(f"line {n}: profile with preflate, deflate, codec, opaque or raw")
+            if (dfl is None and evs) or (dfl is None and codec is None and resid):
+                raise PointerError(f"line {n}: events or residual without a model")
+            if opaque and part is not None:
+                raise PointerError(f"line {n}: opaque with part")
+            ent = _entry_from_values(decode_name(name), vals, kind, offs, pre, raw, prof,
+                                     dfl, evs, resid)
+            ent["policy"].update(codec=codec, part=part, opaque=opaque)
+            entries.append(ent)
         else:
             unknown(f"line {key!r}")
     for key in ("TREE", "HASH", "PROFILE"):

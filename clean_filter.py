@@ -13,7 +13,9 @@ ref naming already derives from the file's own path, and two sources for one
 fact is how they drift apart.
 
 Notes:
-- ZIP64 is not built; we error if sizes exceed ZIP32. Typical DOCX is fine.
+- ZIP64 is read (sizes and offsets from the zip64 extra field and the zip64
+  end records); the writer lays out 32-bit records and the layout patch adds
+  the zip64 ones back.
 - Entry names are kept as stored bytes; for paths in the parts tree they are
   decoded using GPF_UTF8 or CP437.
 - Everything happens in memory: the document is unpacked into {name: bytes}
@@ -33,6 +35,7 @@ import block_breaks
 import compression_profiles
 import deduce
 import lfs_parts
+import other_methods
 import pointer_format
 import preflate_fallback
 import zippy_setup
@@ -51,14 +54,62 @@ _LFH = struct.Struct('<IHHHHHIIIHH')           # local file header
 
 configure_logging("clean")      # zippy_clean.log, warnings only unless ZIPPY_LOG is set
 
+SIG_EOCD64, SIG_EOCD64_LOC = 0x06064B50, 0x07064B50
+U32_MAX, U16_MAX = 0xFFFFFFFF, 0xFFFF
+
+
 def read_eocd(buf: bytes) -> Tuple[int, int, bytes]:
-    """(central directory offset, its size, the zip's own comment), from the
-    EOCD (End Of Central Directory) record, found by scanning backwards."""
+    """(central directory offset, its size, the zip's own comment); see locate()."""
+    cd_off, cd_size, comment, _ = locate(buf)
+    return cd_off, cd_size, comment
+
+
+def locate(buf: bytes) -> Tuple[int, int, bytes, int]:
+    """(central directory offset, its size, the zip's own comment, base), from
+    the EOCD (End Of Central Directory) record, found by scanning backwards;
+    for zip64, from the zip64 end record its locator points at. `base` is
+    what every recorded offset is off by when bytes were put in front of an
+    archive without fixing its offsets (a prepended self-extractor stub), as
+    unzip works it out: the central directory ends where the end record
+    starts. The returned directory offset already includes it."""
     start = len(buf) - min(len(buf), 65557)
     for i in range(len(buf) - 22, start - 1, -1):
         if read_u32(buf, i) == SIG_EOCD and i + 22 + read_u16(buf, i + 20) <= len(buf):
-            return read_u32(buf, i + 16), read_u32(buf, i + 12), buf[i + 22:i + 22 + read_u16(buf, i + 20)]
+            cd_off, cd_size = read_u32(buf, i + 16), read_u32(buf, i + 12)
+            comment = buf[i + 22:i + 22 + read_u16(buf, i + 20)]
+            if (cd_off == U32_MAX or cd_size == U32_MAX or read_u16(buf, i + 10) == U16_MAX) \
+                    and i >= 20 and read_u32(buf, i - 20) == SIG_EOCD64_LOC:
+                e64 = struct.unpack_from('<Q', buf, i - 12)[0]
+                if e64 + 56 <= len(buf) and read_u32(buf, e64) == SIG_EOCD64:
+                    cd_size, cd_off = struct.unpack_from('<QQ', buf, e64 + 40)
+                    return cd_off, cd_size, comment, 0
+            base = i - cd_size - cd_off
+            if (base > 0 and (cd_off + 4 > len(buf) or read_u32(buf, cd_off) != SIG_CFH)
+                    and read_u32(buf, cd_off + base) == SIG_CFH):
+                return cd_off + base, cd_size, comment, base
+            return cd_off, cd_size, comment, 0
     raise ValueError('EOCD not found')
+
+
+def _zip64_values(extra: bytes, usize: int, csize: int, off: int):
+    """Sizes and offset from the zip64 extra field (id 1) where the 32-bit
+    field holds 0xFFFFFFFF, in the order the spec lists them."""
+    p = 0
+    while p + 4 <= len(extra):
+        hid, hlen = struct.unpack_from('<HH', extra, p)
+        body = extra[p + 4:p + 4 + hlen]
+        if hid == 1:
+            q = 0
+            vals = []
+            for v in (usize, csize, off):
+                if v == U32_MAX and q + 8 <= len(body):
+                    vals.append(struct.unpack_from('<Q', body, q)[0])
+                    q += 8
+                else:
+                    vals.append(v)
+            return tuple(vals)
+        p += 4 + hlen
+    return usize, csize, off
 
 
 def _decode_name(raw: bytes, gpf: int) -> str:
@@ -68,7 +119,7 @@ def _decode_name(raw: bytes, gpf: int) -> str:
         return raw.decode('utf-8', 'replace')
 
 
-def read_entries(buf: bytes, cd_off: int, cd_size: int) -> List[Dict]:
+def read_entries(buf: bytes, cd_off: int, cd_size: int, base: int = 0) -> List[Dict]:
     """
     One item per zip entry, in central directory order: `entry` is what the
     pointer records (the structure pointer_format writes and smudge rebuilds
@@ -86,6 +137,8 @@ def read_entries(buf: bytes, cd_off: int, cd_size: int) -> List[Dict]:
         extra_cd = buf[p + nlen:p + nlen + xlen]
         comment = buf[p + nlen + xlen:p + nlen + xlen + clen]
         p += nlen + xlen + clen
+        usize, csize, lfh_off = _zip64_values(extra_cd, usize, csize, lfh_off)
+        lfh_off += base
 
         (lsig, ver, gpf, method, dtime, ddate, _lcrc, lcsize, _lusize, lnlen,
          lxlen) = _LFH.unpack_from(buf, lfh_off)
@@ -93,7 +146,7 @@ def read_entries(buf: bytes, cd_off: int, cd_size: int) -> List[Dict]:
             raise ValueError(f'Invalid LFH signature at 0x{lfh_off:X}')
         extra_lfh = buf[lfh_off + 30 + lnlen:lfh_off + 30 + lnlen + lxlen]
         data_off = lfh_off + 30 + lnlen + lxlen
-        comp_len = csize if lcsize == 0 else lcsize
+        comp_len = csize if lcsize in (0, U32_MAX) else lcsize
         use_dd = bool(gpf & GPF_DATA_DESCRIPTOR)
         dd_has_sig = (use_dd and data_off + comp_len + 4 <= len(buf)
                       and read_u32(buf, data_off + comp_len) == SIG_DD)
@@ -113,32 +166,81 @@ def read_entries(buf: bytes, cd_off: int, cd_size: int) -> List[Dict]:
                        'flush_offsets': (), 'break_kind': compression_profiles.BREAK_NONE,
                        'preflate': None},
         }
+        if data_off + comp_len > len(buf):
+            raise ValueError(f'entry {name!r} runs past the end of the file')
         items.append({'name': name, 'entry': entry, 'method': method, 'is_dir': is_dir,
-                      'comp': buf[data_off:data_off + comp_len], 'usize': usize, 'crc': crc})
+                      'comp': buf[data_off:data_off + comp_len], 'usize': usize, 'crc': crc,
+                      'region': (data_off, comp_len), 'flags': gpf})
     return items
 
 
-def unpack(items: List[Dict]) -> Dict[str, bytes]:
+def unpack(items: List[Dict]) -> None:
     """
-    The plain bytes of every file entry, {name: bytes}; also kept on each item
-    as 'data'. Raises on what an unzip would refuse: an unknown method, a
-    damaged stream, a size or CRC that does not match.
+    The plain bytes of every file entry, kept on each item as 'data'. An entry
+    that cannot be unpacked - encrypted, an unknown method, a damaged stream -
+    is marked 'opaque' (with the reason) and keeps only its stored bytes. A
+    size or CRC in the headers that does not match the data is not an error:
+    the layout patch records the header as it is.
     """
-    parts: Dict[str, bytes] = {}
     for it in items:
+        it['opaque'] = None
+        it['data'] = None
         if it['is_dir']:
             continue
         comp, method = it['comp'], it['method']
-        if method == METHOD_STORE:
-            data = comp
-        elif method == METHOD_DEFLATE:
-            data = zlib.decompress(comp, -15) if comp else b''
-        else:
-            raise ValueError(f"entry {it['name']!r} uses compression method {method}")
-        if len(data) != it['usize'] or (zlib.crc32(data) & 0xFFFFFFFF) != it['crc']:
-            raise ValueError(f"entry {it['name']!r} is damaged (size or CRC-32 does not match)")
+        try:
+            if it['flags'] & GPF_ENCRYPTED:
+                raise ValueError("it is encrypted")
+            if method == METHOD_STORE:
+                data = comp
+            elif method == METHOD_DEFLATE:
+                if comp:
+                    d = zlib.decompressobj(-15)
+                    data = d.decompress(comp) + d.flush()
+                    if not d.eof:
+                        raise ValueError("its deflate stream is cut short")
+                else:
+                    data = b''
+            elif method in other_methods.METHODS:
+                data = other_methods.decompress(method, comp, it['flags'])
+            else:
+                raise ValueError(f"it uses compression method {method}")
+        except Exception as e:
+            it['opaque'] = str(e) or type(e).__name__
+            continue
         it['data'] = data
-        parts[it['name']] = data
+
+
+def is_deflated(it: Dict) -> bool:
+    """A deflated file entry whose plain bytes are known."""
+    return it['method'] == METHOD_DEFLATE and not it['is_dir'] and not it['opaque']
+
+
+def assign_paths(items: List[Dict]) -> Dict[str, bytes]:
+    """
+    Where each entry's plain bytes go in the parts tree ({path: bytes}): its
+    own name, or .zippy/part/<n> (ENTRY part=<n>) when the name cannot be a
+    path there - unsafe, one of ours, a duplicate of an earlier entry, or
+    the name of a folder another entry needs. Sets it['path'] and it['part'].
+    """
+    folders = set()
+    for it in items:
+        bits = it['name'].rstrip('/').split('/')
+        for k in range(1, len(bits) if not it['is_dir'] else len(bits) + 1):
+            folders.add('/'.join(bits[:k]))
+    parts, taken = {}, set()
+    for n, it in enumerate(items):
+        it['part'], it['path'] = None, None
+        if it['is_dir'] or it['opaque']:
+            continue
+        name = it['name']
+        if not zip_layout.safe_name(name) or name in taken or name in folders:
+            it['part'] = n
+            it['path'] = zip_layout.part_path(n, name)
+        else:
+            it['path'] = name
+            taken.add(name)
+        parts[it['path']] = it['data']
     return parts
 
 
@@ -208,7 +310,7 @@ def _choose_profile(items: List[Dict]):
         round at the first difference.
     """
     deflated = [i for i, it in enumerate(items)
-                if it['method'] == METHOD_DEFLATE and not it['is_dir'] and it['comp']]
+                if is_deflated(it) and it['comp']]
     if not deflated:
         # Nothing is compressed, so every profile rebuilds it; record the first.
         return compression_profiles.PROFILES[0]['name'], {}
@@ -315,8 +417,7 @@ def _preflate_corrections(items: List[Dict], only=None):
     cannot model them, or there is no helper here - get a residual instead.
     """
     deflated = [i for i, it in enumerate(items)
-                if it['method'] == METHOD_DEFLATE and not it['is_dir'] and it['comp']
-                and (only is None or i in only)]
+                if is_deflated(it) and it['comp'] and (only is None or i in only)]
     if not deflated:
         return None, {}, {}
     try:
@@ -376,15 +477,40 @@ def _residuals(items: List[Dict], todo: Dict[int, str], closest) -> Dict[int, Tu
     out = {}
     for i, why in todo.items():
         data, comp = items[i]['data'], items[i]['comp']
-        model, patch = deduce.best_residual(data, comp, closest.get(i) or [DEFAULT_MODEL])
-        if deduce.apply_patch(deduce.compress(data, model), patch) != comp:   # never unverified
+        if items[i]['method'] in other_methods.METHODS:
+            best = None
+            for codec in closest.get(i, []):
+                patch = deduce.make_patch(other_methods.compress(codec, data), comp)
+                if best is None or len(patch) < len(best[1]):
+                    best = (codec, patch)
+            model, patch = best
+            have = other_methods.compress(model, data)
+        else:
+            model, patch = deduce.best_residual(data, comp, closest.get(i) or [DEFAULT_MODEL])
+            have = deduce.compress(data, model)
+        if deduce.apply_patch(have, patch) != comp:                          # never unverified
             raise RuntimeError(f"residual for {items[i]['name']} does not rebuild it")
         out[i] = (model, patch, why)
     return out
 
 
+def _codec_models(items: List[Dict]):
+    """bzip2 and LZMA entries: ({item index: exact codec}, {item index: codecs,
+    closest first})."""
+    found, closest = {}, {}
+    for i, it in enumerate(items):
+        if it['is_dir'] or it['opaque'] or it['method'] not in other_methods.METHODS:
+            continue
+        codec, near = other_methods.deduce(it['method'], it['data'], it['comp'])
+        if codec:
+            found[i] = codec
+        else:
+            closest[i] = near
+    return found, closest
+
+
 def pointer_entries(items: List[Dict], assign, profile: str, corrections=None,
-                    models=None, residual=None) -> List[Dict]:
+                    models=None, residual=None, codecs=None) -> List[Dict]:
     """
     The pointer's entry list: each entry with its profile (when not the
     document's `profile`) and breaks, its fallback corrections, or its deduced
@@ -392,18 +518,23 @@ def pointer_entries(items: List[Dict], assign, profile: str, corrections=None,
     `assign` is _choose_profile's {item index: (profile name, kind, offsets)}.
     """
     corrections, models, residual = corrections or {}, models or {}, residual or {}
+    codecs = codecs or {}
     out = []
     for i, it in enumerate(items):
         name, kind, offs = assign.get(i, (None, compression_profiles.BREAK_NONE, ()))
         e = dict(it['entry'])
         model = models.get(i) or (residual[i][0] if i in residual else None)
+        codec = codecs.get(i) or (model if isinstance(model, str) else None)
+        if codec:
+            model = None
         e['policy'] = dict(e['policy'], flush_offsets=tuple(offs),
                            break_kind=kind if offs else compression_profiles.BREAK_NONE,
                            preflate=corrections.get(i), raw=False,
                            profile=name if name and name != profile else None,
                            deflate=model.params_text() if model else None,
                            events=model.events_text() if model else "",
-                           residual=i in residual)
+                           residual=i in residual, codec=codec,
+                           part=it.get('part'), opaque=bool(it.get('opaque')))
         logging.debug(
             f"entry {it['name']!r}: method={it['method']} dir={it['is_dir']} "
             f"comp={len(it['comp'])} uncomp={it['usize']} profile={name or '-'} "
@@ -412,31 +543,38 @@ def pointer_entries(items: List[Dict], assign, profile: str, corrections=None,
     return out
 
 
-def _check_container(buf: bytes, items: List[Dict], comment: bytes,
-                     parts: Dict[str, bytes]) -> Optional[str]:
+def writer_part(entry: Dict, n: int, comp: bytes, data: Optional[bytes]):
+    """What smudge's writer is handed for entry n, so clean and smudge lay out
+    the same bytes: a directory's usual data; an opaque entry's stored bytes
+    with CRC and size 0 (the layout patch has the real ones); otherwise the
+    compressed bytes, with CRC and size of the plain part."""
+    if entry['is_dir']:
+        return zip_layout.dir_data(entry['lfh']['method']), 0, 0
+    if data is None:
+        return comp, 0, 0
+    return comp, zlib.crc32(data) & 0xFFFFFFFF, len(data)
+
+
+def _layout(buf: bytes, items: List[Dict], comment: bytes) -> Optional[bytes]:
     """
     None when smudge's zip writer, given the original compressed bytes, writes
-    exactly `buf`; otherwise why not. No compression - one pass over the bytes.
-    CRC and size come from `parts`, the bytes that will be stored, so anything
-    that makes two entries share one stored part fails here.
+    exactly `buf`; otherwise the layout patch that turns its output into `buf`
+    (verified). No compression - a pass over the bytes, plus a diff of the
+    bytes outside the entries' data. ValueError when nothing can describe it.
     """
-    by_id = {id(it['entry']): it for it in items}
+    by_id = {id(it['entry']): (n, it) for n, it in enumerate(items)}
 
     def part(entry):
-        it = by_id[id(entry)]
-        if it['is_dir']:
-            return zip_layout.dir_data(it['method']), 0, 0
-        data = parts[it['name']]
-        return it['comp'], zlib.crc32(data) & 0xFFFFFFFF, len(data)
-    try:
-        rebuilt = zip_layout.write_archive([it['entry'] for it in items], part, comment)
-    except Exception as e:
-        return f"its zip layout cannot be written back ({e})"
-    if rebuilt != buf:
-        off = common_prefix(rebuilt, buf)
-        return (f"its zip layout differs from what the pointer can describe "
-                f"(first difference at byte {off} of {len(buf)})")
-    return None
+        n, it = by_id[id(entry)]
+        return writer_part(it['entry'], n, it['comp'], it['data'])
+    regions: list = []
+    rebuilt = zip_layout.write_archive([it['entry'] for it in items], part, comment, regions)
+    if rebuilt == buf:
+        return None
+    patch = zip_layout.make_layout(buf, [it['region'] for it in items], rebuilt, regions)
+    if zip_layout.apply_layout(rebuilt, regions, patch) != buf:
+        raise ValueError("the layout patch does not rebuild it")
+    return patch
 
 
 def plan_document(buf: bytes) -> Dict:
@@ -451,44 +589,32 @@ def plan_document(buf: bytes) -> Dict:
         # Parts that could be unpacked stay next to the whole document, for diffs.
         return {'mode': 'original', 'reason': reason, 'parts': parts or {}, 'dirs': list(dirs)}
     try:
-        cd_off, cd_size, comment = read_eocd(buf)
-        items = read_entries(buf, cd_off, cd_size)
-        parts = unpack(items)
+        cd_off, cd_size, comment, base = locate(buf)
+        items = read_entries(buf, cd_off, cd_size, base)
+        unpack(items)
     except Exception as e:
         return original(f"it is not a zip this extension can read ({e})")
     if not items:
         return original("it has no zip entries")
-    for it in items:
-        if not zip_layout.safe_name(it['name']):
-            # Not usable as a path in the parts tree (or one of ours): the whole
-            # document alone.
-            return original(f"entry name {it['name']!r} cannot be stored as a part")
-    dirs = [it['name'].rstrip('/') for it in items if it['is_dir']]
-    names = [it['name'] for it in items if not it['is_dir']]
-    if len(set(names)) != len(names):
-        # The parts tree holds one file per name, so the pointer could not
-        # rebuild both entries.
-        dup = next(n for n in names if names.count(n) > 1)
-        return original(f"entry name {dup!r} appears more than once", parts, dirs)
-    for it in items:
-        if it['entry']['lfh']['flags'] & GPF_ENCRYPTED:
-            return original(f"entry {it['name']!r} is encrypted", parts, dirs)
-    why = _check_container(buf, items, comment, parts)
-    if why:
-        return original(why, parts, dirs)
+    parts = assign_paths(items)
+    dirs = [it['name'].rstrip('/') for it in items
+            if it['is_dir'] and zip_layout.safe_name(it['name'])]
+    try:
+        layout = _layout(buf, items, comment)
+    except Exception as e:
+        return original(f"its zip layout cannot be described ({e})", parts, dirs)
 
     profile_name, assign = _choose_profile(items)
     # A deflated entry with no compressed bytes at all is not a deflate stream
     # anything can reproduce: a residual (deleting the model's 2 bytes) says so.
     unexplained = {i: "it has no deflate data" for i, it in enumerate(items)
-                   if it['method'] == METHOD_DEFLATE and not it['is_dir'] and not it['comp']}
+                   if is_deflated(it) and not it['comp']}
     # Every other deflated entry no profile reproduces: deduce its compressor;
     # what no model reproduces goes to the fallback (preflate); what that
     # cannot model gets the closest model plus a residual. Nothing is stored
     # as its compressed bytes.
     rest = {i for i, it in enumerate(items)
-            if it['method'] == METHOD_DEFLATE and not it['is_dir'] and it['comp']
-            and i not in assign}
+            if is_deflated(it) and it['comp'] and i not in assign}
     fallback, corrections, models, closest = None, {}, {}, {}
     if rest:
         models, closest = _deduce_models(items, rest)
@@ -496,6 +622,11 @@ def plan_document(buf: bytes) -> Dict:
     if rest:
         fallback, corrections, failed = _preflate_corrections(items, rest)
         unexplained.update(failed)
+    # bzip2 and LZMA entries: the same, with their own models.
+    codecs, codec_closest = _codec_models(items)
+    for i in codec_closest:
+        unexplained[i] = "no bzip2/LZMA model reproduces it"
+    closest.update(codec_closest)
     residual = _residuals(items, unexplained, closest)
     if profile_name:
         logging.info(f"Recording compression profile: {profile_name}")
@@ -503,8 +634,8 @@ def plan_document(buf: bytes) -> Dict:
         profile_name = pointer_format.FALLBACK_PROFILE
     return {'mode': 'pointer', 'items': items, 'profile': profile_name, 'assign': assign,
             'fallback': fallback if corrections else None, 'corrections': corrections,
-            'models': models, 'residual': residual, 'comment': comment, 'parts': parts,
-            'dirs': dirs}
+            'models': models, 'residual': residual, 'codecs': codecs, 'layout': layout,
+            'comment': comment, 'parts': parts, 'dirs': dirs}
 
 
 def write_tree(repo, files: Dict[str, bytes], dirs=(), lfs_extensions=frozenset()) -> str:
@@ -566,7 +697,18 @@ def store_document(repo, buf: bytes, doc_hash: str, lfs_extensions=frozenset(),
     else:
         items = plan['items']
         for i, (_, patch, _) in plan['residual'].items():
-            files[f"{zip_layout.RESIDUAL_DIR}/{items[i]['name']}"] = patch
+            files[zip_layout.residual_path(i, {'name': items[i]['name'],
+                                               'policy': {'part': items[i]['part']}})] = patch
+        opaque = [i for i, it in enumerate(items) if it['opaque']]
+        for i in opaque:
+            files[zip_layout.opaque_path(i)] = items[i]['comp']
+        if opaque:
+            logging.warning(f"{display}: {len(opaque)} part(s) kept as stored, they cannot be "
+                            f"unpacked: " + "; ".join(sorted({f"{items[i]['name']}: "
+                                                              f"{items[i]['opaque']}"
+                                                              for i in opaque})))
+        if plan['layout']:
+            files[zip_layout.LAYOUT] = plan['layout']
         if plan['residual']:
             size = sum(len(p) for _, p, _ in plan['residual'].values())
             comp = sum(len(items[i]['comp']) for i in plan['residual'])
@@ -586,12 +728,14 @@ def store_document(repo, buf: bytes, doc_hash: str, lfs_extensions=frozenset(),
     if plan['mode'] == 'original':
         return tree_oid, pointer_format.write(tree_oid, doc_hash, pointer_format.ORIGINAL_PROFILE, [])
     entries = pointer_entries(plan['items'], plan['assign'], plan['profile'],
-                              plan['corrections'], plan['models'], plan['residual'])
+                              plan['corrections'], plan['models'], plan['residual'],
+                              plan['codecs'])
     logging.info(f"{len(entries)} entries, profile {plan['profile']}, "
                  f"{len(plan['models'])} deduced, {len(plan['corrections'])} with preflate data, "
                  f"{len(plan['residual'])} with a residual")
     return tree_oid, pointer_format.write(tree_oid, doc_hash, plan['profile'], entries,
-                                          plan['fallback'], plan['comment'])
+                                          plan['fallback'], plan['comment'],
+                                          layout=plan['layout'] is not None)
 
 
 # --- fast path: the document did not change ----------------------------------

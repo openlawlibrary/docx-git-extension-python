@@ -15,6 +15,10 @@ Producers (every part compressed the same way):
                     before finishing (SharePoint, Office for the web)
     flush-4k        zlib level 4, a full flush every 4 KB           -> deduced
     odd-padding     stored blocks with non-zero padding bits        -> residual
+    zip64           Python zipfile, zip64 records forced             -> layout patch
+    sfx-prefix      bytes before the archive (a self-extractor stub) -> layout patch
+    lzma, bzip2     Python zipfile with that method                  -> codec=
+(the last four were stored whole before the layout patch and codecs)
 
 Each runs with the preflate helper (`helper`) and without it (`no-helper`:
 ZIPPY_PREFLATE points nowhere), since without the helper the old extension
@@ -27,6 +31,7 @@ Black-box like the suite. Compare two extensions:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import shlex
@@ -35,6 +40,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 import zlib
 from dataclasses import replace
 from pathlib import Path
@@ -43,7 +49,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from framework.documents import make_document, _raw_zip      # noqa: E402
 
-PRODUCERS = ("zlib-2-3-12", "dotnet-tail", "flush-4k", "odd-padding")
+PRODUCERS = ("zlib-2-3-12", "dotnet-tail", "flush-4k", "odd-padding",
+             "zip64", "sfx-prefix", "lzma", "bzip2")
+WHOLE = ("zip64", "sfx-prefix", "lzma", "bzip2")
 
 
 def _stored_odd(data: bytes) -> bytes:
@@ -79,12 +87,32 @@ def compress(producer: str, data: bytes) -> bytes:
     raise ValueError(producer)
 
 
+def _zipfile(parts, method=zipfile.ZIP_DEFLATED, zip64=False) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for n, d in parts:
+            info = zipfile.ZipInfo(n, (2024, 1, 1, 0, 0, 0))
+            info.compress_type = method
+            with z.open(info, "w", force_zip64=zip64) as f:
+                f.write(d)
+    return out.getvalue()
+
+
 def document(producer: str, version: int) -> bytes:
     doc = make_document("docx", paragraphs=600, seed=7)
     doc = replace(doc, styles_size=60_000)
     for v in range(version):
         doc = doc.edit_text((v * 37) % 600)
-    return _raw_zip([(n, 0, 8, compress(producer, d), d) for n, d, _ in doc._docx()])
+    parts = [(n, d) for n, d, _ in doc._docx()]
+    if producer == "zip64":
+        return _zipfile(parts, zip64=True)
+    if producer == "sfx-prefix":
+        return b"MZ" + bytes(range(256)) * 16 + _zipfile(parts)
+    if producer == "lzma":
+        return _zipfile(parts, zipfile.ZIP_LZMA)
+    if producer == "bzip2":
+        return _zipfile(parts, zipfile.ZIP_BZIP2)
+    return _raw_zip([(n, 0, 8, compress(producer, d), d) for n, d in parts])
 
 
 def run(cmd, cwd, env, check=True):
@@ -146,6 +174,9 @@ def bench(root: Path, env: dict, producer: str, versions: int) -> dict:
         "residual": pointer.count(" residual=1"),
         "preflate": pointer.count(" preflate="),
         "raw": pointer.count(" raw=1"),
+        "whole": int("PROFILE original" in pointer),
+        "layout": int("layout=1" in pointer),
+        "codec": pointer.count(" codec="),
         "pointer_bytes": len(pointer),
     }
 
@@ -156,13 +187,14 @@ def main():
     ap.add_argument("--versions", type=int, default=20)
     ap.add_argument("--producer", action="append", choices=PRODUCERS)
     ap.add_argument("--python", default=sys.executable)
+    ap.add_argument("--helper", action="append", choices=("helper", "no-helper"))
     ap.add_argument("--json")
     a = ap.parse_args()
     exts = [Path(p).resolve() for p in (a.zippy or [HERE.parent.parent])]
     plain = {p: len(document(p, 0)) for p in PRODUCERS}
     rows = []
     for producer in a.producer or PRODUCERS:
-        for helper in ("helper", "no-helper"):
+        for helper in a.helper or ("helper", "no-helper"):
             for ext in exts:
                 with tempfile.TemporaryDirectory(prefix="zippy-versions-") as tmp:
                     root = Path(tmp)
@@ -174,7 +206,8 @@ def main():
                 rows.append(r)
                 print(f"{producer:12} {helper:9} {ext.name:28} repo {r['bytes']/1024:8.1f} KiB  "
                       f"add {r['add_s']*1000:6.0f} ms/version  parts: deduced {r['deduced']} "
-                      f"residual {r['residual']} preflate {r['preflate']} raw {r['raw']}  "
+                      f"residual {r['residual']} preflate {r['preflate']} raw {r['raw']} "
+                      f"codec {r['codec']} layout {r['layout']} whole {r['whole']}  "
                       f"(document {r['doc_bytes']/1024:.0f} KiB)", flush=True)
     if a.json:
         Path(a.json).write_text(json.dumps(rows, indent=1))

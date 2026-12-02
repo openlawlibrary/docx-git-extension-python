@@ -14,7 +14,7 @@ So to rebuild a document, zippygit must know not only the content but exactly ho
 
 The pointer records every zip header field needed to write the archive again, entry by entry. Most entries in a document share the same values, so the pointer writes the common values once on a `DEFAULTS` line and only differences on each `ENTRY` line. This keeps pointers short and readable.
 
-Before trusting this description, clean checks it: it lays the archive out again with the same writer smudge uses, using the original compressed bytes, and compares the result with the document byte for byte. If anything doesn't match (zip64, encryption, data hidden between entries, disagreeing headers, duplicate names), the zip is stored whole instead.
+Before trusting this description, clean checks it: it lays the archive out again with the same writer smudge uses, using the original compressed bytes, and compares the result with the document byte for byte. If anything doesn't match (zip64 records, data hidden between entries, disagreeing headers), clean records the difference as a **layout patch**: only the bytes outside the parts' data, so it stays small and doesn't change when a part is edited. Entries whose names can't be paths in a git tree (duplicates, `..`, `.git`) are kept under a numbered name instead. Only a file that isn't a readable zip at all is stored whole.
 
 ## Recording the compression: profiles
 
@@ -32,7 +32,7 @@ Not every compressor is known. Most are zlib or zlib-ng underneath, with some se
 
 For parts no such model reproduces, zippygit uses a fallback: **preflate-rs** models the compressed stream and records only how the real stream differs from its prediction, typically a few dozen bytes. Clean checks every correction by rebuilding the stream before recording it. Because the correction format can change between preflate-rs releases, the pointer records the version, and smudge refuses to use any other.
 
-If even that fails, the part gets the closest model plus a **residual**: a patch holding only the bytes the model gets wrong. Compressed bytes are never kept as they are, because one edit re-encodes the rest of the stream and every version would cost the whole part again. And if the zip as a whole can't be described, the document is stored **whole**. These last two tiers can cost more space but mean every document can be committed and checked out.
+If even that fails, the part gets the closest model plus a **residual**: a patch holding only the bytes the model gets wrong. Compressed bytes are never kept as they are, because one edit re-encodes the rest of the stream and every version would cost the whole part again. Parts that can't be unpacked at all (encrypted, or an unsupported compression method) keep their stored bytes, and a file that isn't a readable zip is stored **whole**. These last two tiers can cost more space but mean every document can be committed and checked out.
 
 ## The final check
 

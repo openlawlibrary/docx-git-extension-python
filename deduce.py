@@ -694,3 +694,29 @@ def apply_patch(have: bytes, patch: bytes) -> bytes:
     if src != len(have):
         raise ValueError("residual does not use the whole model output")
     return bytes(out)
+
+
+# Inputs up to this size are diffed with difflib (it finds insertions and
+# moves); larger ones with make_patch (prefix, suffix, same-length runs).
+DIFF_LIMIT = 1 << 18
+
+
+def diff_patch(have: bytes, want: bytes) -> bytes:
+    """A patch in make_patch's format, from a real diff when both are small:
+    zip headers differ by inserted records and shifted offsets, which
+    make_patch would turn into one big replacement."""
+    if have == want:
+        return PATCH_MAGIC + (_varint(2 * len(have)) if have else b"")
+    if len(have) + len(want) > DIFF_LIMIT:
+        return make_patch(have, want)
+    import difflib
+    sm = difflib.SequenceMatcher(None, have, want, autojunk=False)
+    ops = bytearray(PATCH_MAGIC)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            ops += _varint(2 * (i2 - i1))
+        else:
+            ops += _varint(2 * (i2 - i1) + 1) + _varint(j2 - j1) + want[j1:j2]
+    patch = bytes(ops)
+    alt = make_patch(have, want)
+    return alt if len(alt) < len(patch) else patch

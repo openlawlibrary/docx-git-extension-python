@@ -225,13 +225,21 @@ def document_for(path: str, spec, seed: int = 0):
 
 # --- zip structures: what the pointer must describe exactly, or store whole ----
 # Ported from the earlier playground suite (its case 18). Each builder returns
-# bytes; ZIP_STRUCTURES maps a name to (builder, how clean must store it):
+# bytes; ZIP_STRUCTURES maps a name to (builder, how clean must store it), a
+# space-separated list of what the pointer must show:
 #   "pointer"   unpacked, every part rebuilt by a profile or preflate
-#   "deduced"   unpacked, no profile fits: parts rebuilt from a deduced compressor
-#               model (deflate=), no preflate, no residual
-#   "residual"  unpacked, at least one part rebuilt from its closest model plus
-#               a residual patch (residual=1); nothing is kept as compressed bytes
-#   "original"  the whole document at .zippy/original (PROFILE original)
+#   "deduced"   no profile fits: parts rebuilt from a deduced compressor model
+#               (deflate=), no preflate, no residual
+#   "residual"  at least one part rebuilt from its closest model plus a
+#               residual patch (residual=1); nothing is kept as compressed bytes
+#   "layout"    bytes the ENTRY lines cannot describe, in the layout patch
+#               (ARCHIVE layout=1)
+#   "part"      a part kept under .zippy/part/<n> (part=<n>): its name cannot
+#               be a path in the tree
+#   "codec"     a bzip2 or LZMA part rebuilt from a deduced model (codec=)
+#   "opaque"    a part that cannot be unpacked at all, kept as stored (opaque=1)
+#   "original"  the whole document at .zippy/original (PROFILE original):
+#               only for files that are not readable zips
 
 def _base(seed: int = 0) -> Document:
     return make_document("docx", paragraphs=10, seed=seed)
@@ -353,6 +361,47 @@ def with_unmodellable_part() -> bytes:
     return _raw_zip(entries)
 
 
+def _custom_zip(entries, comment: bytes = b"", prefix: bytes = b"", between: bytes = b"",
+                lfh_time=None, crc_xor: int = 0, cd_flags_xor: int = 0) -> bytes:
+    """Like _raw_zip, with what odd writers do: bytes before the archive and
+    between entries (offsets still right), a local header time that differs
+    from the central one, central flags that differ from the local ones, a
+    wrong CRC in the headers."""
+    out, cd = BytesIO(), []
+    out.write(prefix)
+    for k, (name, flags, method, comp, plain) in enumerate(entries):
+        if k:
+            out.write(between)
+        n = name.encode("utf-8")
+        off = out.tell()
+        crc = (zlib.crc32(plain) & 0xFFFFFFFF) ^ crc_xor
+        t = 0 if lfh_time is None else lfh_time
+        out.write(struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, flags, method, t, 33,
+                              crc, len(comp), len(plain), len(n), 0) + n + comp)
+        cd.append(struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, flags ^ cd_flags_xor,
+                              method, 0, 33, crc, len(comp), len(plain), len(n), 0, 0, 0, 0, 0,
+                              off) + n)
+    start = out.tell()
+    for rec in cd:
+        out.write(rec)
+    out.write(struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(cd), len(cd), out.tell() - start,
+                          start, len(comment)) + comment)
+    return out.getvalue()
+
+
+def _deflated_parts(extra=()):
+    return [(n, 0, 8, _deflate(d), d) for n, d in _parts()] + list(extra)
+
+
+def with_zip64_data_descriptors() -> bytes:
+    out = _Unseekable()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in _parts():
+            with z.open(zipfile.ZipInfo(name, DATE), "w", force_zip64=True) as f:
+                f.write(data)
+    return out.getvalue()
+
+
 def with_encrypted_entry() -> bytes:
     entries = [(n, 0, 8, _deflate(d), d) for n, d in _parts()]
     name, _, _, comp, plain = entries[2]
@@ -365,6 +414,13 @@ def with_duplicate_names() -> bytes:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")                              # zipfile warns on duplicates
         return _zip(_parts() + [("word/document.xml", b"<w:document/>")])
+
+
+def _odd_names():
+    d = b"<x/>"
+    return [(n, 0, 8, _deflate(d), d) for n in
+            ("../evil.xml", "a:b.xml", "back\\slash.xml", ".git/config", ".zippy/layout",
+             "word/../x.xml")]
 
 
 ZIP_STRUCTURES = {
@@ -386,10 +442,27 @@ ZIP_STRUCTURES = {
     "unknown_sync_flushes": (lambda: _unknown_producer(level=7, memlevel=9, wbits=15,
                                                        flush_every=900, flush=zlib.Z_SYNC_FLUSH),
                              "deduced"),
-    "zip64": (with_zip64, "original"),
-    "lzma": (lambda: _zip(_parts(), method=zipfile.ZIP_LZMA), "original"),
-    "encrypted_entry": (with_encrypted_entry, "original"),
-    "duplicate_names": (with_duplicate_names, "original"),
-    "trailing_bytes": (lambda: _base().to_bytes() + b"JUNK AFTER THE ARCHIVE", "original"),
+    "zip64": (with_zip64, "layout"),
+    "zip64_data_descriptors": (with_zip64_data_descriptors, "layout"),
+    "lzma": (lambda: _zip(_parts(), method=zipfile.ZIP_LZMA), "codec"),
+    "bzip2": (lambda: _zip(_parts(), method=zipfile.ZIP_BZIP2), "codec"),
+    "encrypted_entry": (with_encrypted_entry, "opaque layout"),
+    "unknown_method": (lambda: _raw_zip(_deflated_parts([("word/x.bin", 0, 99, b"abc", b"abc")])),
+                       "opaque layout"),
+    "truncated_deflate": (lambda: _raw_zip(_deflated_parts(
+        [("word/cut.xml", 0, 8, _deflate(b"x" * 5000 + bytes(range(256)) * 20)[:-40], b"")])),
+        "opaque"),
+    "duplicate_names": (with_duplicate_names, "part"),
+    "unsafe_names": (lambda: _raw_zip(_deflated_parts(_odd_names())), "part"),
+    "part_and_folder": (lambda: _raw_zip(_deflated_parts(
+        [("word", 0, 8, _deflate(b"file"), b"file")])), "part"),
+    "trailing_bytes": (lambda: _base().to_bytes() + b"JUNK AFTER THE ARCHIVE", "layout"),
+    "stub_prepended": (lambda: b"MZ stub " * 50 + _zip(_parts()), "layout"),
+    "bytes_before": (lambda: _custom_zip(_deflated_parts(), prefix=b"MZ self-extractor stub" * 20),
+                     "layout"),
+    "bytes_between": (lambda: _custom_zip(_deflated_parts(), between=b"\0" * 7), "layout"),
+    "header_times_differ": (lambda: _custom_zip(_deflated_parts(), lfh_time=0x5A5A), "pointer"),
+    "header_flags_differ": (lambda: _custom_zip(_deflated_parts(), cd_flags_xor=0x0800), "layout"),
+    "wrong_crc": (lambda: _custom_zip(_deflated_parts(), crc_xor=0xDEADBEEF), "layout"),
     "not_a_zip": (lambda: not_a_zip(), "original"),
 }

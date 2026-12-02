@@ -46,6 +46,7 @@ clean and smudge run in one `filter_process.py` per git command (`filter.zippy.p
 | `block_breaks.py` | libz scan (empty blocks, flush offsets), linear Z_BLOCK break fitter |
 | `msword_compressor.py` | Word's tuned zlib (deflateTune + full flushes); needs a shared zlib |
 | `deduce.py` | deduces zlib/zlib-ng parameters and flush events from a stream; residual patches |
+| `other_methods.py` | bzip2 (12) and LZMA (14) entries: decompress, codec models (`codec=`) |
 | `preflate_fallback.py`, `preflate-helper/` | Rust helper `zippy-preflate` (preflate-rs `=0.7.6`, Rust >= 1.89) |
 | `parts_container.py` | `refs/zippy/parts`, hooks, verify, sync |
 | `lfs_parts.py` | LFS pointers for image parts, local `.git/lfs/objects` |
@@ -60,19 +61,23 @@ TREE <parts tree oid>
 HASH <sha256 of the document>
 PROFILE <name> | fallback | original
 FALLBACK preflate-rs/0.7.6                     # when some ENTRY has preflate=
-ARCHIVE comment=<hex>                          # when the zip has a comment
+ARCHIVE comment=<hex> layout=1                 # when the zip has a comment / a layout patch
 DEFAULTS ver=20 flags=0 method=8 time=0 date=33 made=45 cdver=20 cdtime=0 cddate=33 iattr=0 eattr=0 dd=0 lextra= cextra= comment=
 ENTRY word/document.xml breaks=27118,40102
 ENTRY customXml/item1.xml flags=6 profile=sharepoint-fast
 ENTRY word/settings.xml deflate=zlib-1-7-15-0 events=6589PS
 ENTRY docProps/app.xml preflate=AAAECgAEIAFM...
 ENTRY word/odd.xml deflate=zlib-0-8-15-0 residual=1
+ENTRY word/x.xml method=14 codec=lzma-6-0914050005...
+ENTRY ../evil.xml part=7
+ENTRY secret.xml flags=1 opaque=1
 ```
 - Names `%XX`-escaped; bytes as lowercase hex with zero runs of 4+ as `(N)`; `flush=`/`breaks=` are gaps (first offset, then distances).
 - DEFAULTS: most common value, a tie goes to the first in archive order.
 - `PROFILE` = the profile most parts use; others carry `profile=`. `fallback` = no profile for any part. `original` = the whole document at `.zippy/original`, 5-line pointer.
-- An entry has at most one of flush/breaks, preflate, deflate, raw; `profile=` only alongside flush/breaks; `events=`/`residual=1` only with `deflate=`. `raw=1` is still read, no longer written.
-- `deflate=`/`events=`/`residual=` were added to 1.0 (2026-12-02), as new profile names are: an older reader rejects the unknown key instead of rebuilding wrong bytes. Strictly the versioning rule asks for 2.0 - to decide before the beta ends.
+- An entry has at most one of flush/breaks, preflate, deflate, codec, opaque, raw; `profile=` only alongside flush/breaks; `events=` only with `deflate=`; `residual=1` with `deflate=` or `codec=`; `part=<n>` (n = the entry's position) with anything. `raw=1` is still read, no longer written.
+- Paths in the parts tree: `.zippy/part/<n>[.ext]` (part=), `.zippy/opaque/<n>`, `.zippy/residual/<name>` or `.zippy/residual/.zippy/part/<n>`, `.zippy/layout` (patch `ZL1`: per gap before each entry's data and the tail, a diff of the writer's output against the original; entries' data copied or patched).
+- `deflate=`/`events=`/`residual=`/`codec=`/`part=`/`opaque=`/`layout=` were added to 1.0 (2026-12-02), as new profile names are: an older reader rejects the unknown key instead of rebuilding wrong bytes. Strictly the versioning rule asks for 2.0 - to decide before the beta ends.
 - Versioning: a minor version may only add what an older reader can ignore; anything that changes the rebuild is a new major; an unknown major is refused. **No backwards compatibility during beta** - repositories are reset instead.
 - Profile names are part of the format: never rename one or change what it produces; add a new name.
 
@@ -96,14 +101,22 @@ Decided 2026-12-02: a part is never stored as its compressed bytes (they change 
 2. deduced model (`deduce.py`, `deflate=` + `events=`) - 0 bytes extra, no helper. Search: zlib and zlib-ng x level x memLevel x windowBits x strategy (windows above the part's size collapse to 15), scored by matching prefix with the flushes the stream shows (empty blocks from one inflate Z_BLOCK pass; both sync and full scored); stage 1 at windowBits 15, stage 2 the smaller windows for the 4 best families; give up below 32 matching bytes; fit events for the 6 closest distinct outputs (generalised `fit_breaks`: Z_BLOCK where the original cut a block, P/S/F where it has empty blocks, lookahead over the next 2 flush points decides S vs F; tail flushes tried before Z_FINISH). Models already found in the document are tried first (deterministic: depends only on the document). Found SharePoint's .NET writer: zlib 1/7/15 + `PS` before finishing.
 3. preflate-rs corrections (`preflate=`; ~30 B per zlib part, up to ~7% of the compressed size for Go/zopfli/libdeflate), verified by the helper
 4. closest model + residual (`deflate=... residual=1`, patch `ZR1` at `.zippy/residual/<name>`, `deduce.make_patch`): the model with the smallest patch among the 8 closest distinct outputs and level 0; replaces `raw=1` (preflate can't model it, no helper, or empty deflate data). Stray padding bits: 7 bytes instead of the stream.
-5. original - the whole document at `.zippy/original` (in LFS if the document uses LFS) when the pointer can't describe the zip: zip64, extra bytes, LFH != central directory, duplicates, other methods, encryption, unsafe names, damage. Detected by rebuilding the zip from the original compressed bytes and comparing.
+5. original - the whole document at `.zippy/original` (in LFS if the document uses LFS), only when it isn't a zip clean can read (no end record, no entries, overlapping entries, a layout the patch can't rebuild).
+
+Phase 2 (2026-12-02): zips the pointer couldn't describe are no longer stored whole.
+- Layout patch: clean writes the zip with smudge's writer from the original compressed bytes and records `(offset, len)` of every entry's data in both; `zip_layout.make_layout` diffs everything outside the data (gaps before each entry's data, the tail: zip64 records, prepended/between/trailing bytes, LFH != CD, wrong CRC) with `deduce.diff_patch` (difflib up to 256 KB, else one insert). `ARCHIVE layout=1`, `.zippy/layout`. Zip64 is read (extra field, zip64 end record); a prepended stub whose offsets were not fixed is found as unzip does (`locate`: base = EOCD offset - cd_size - cd_off).
+- bzip2/LZMA: `other_methods.py`, `codec=` (libbzip2 levels; liblzma raw LZMA1 presets with the entry's own header), else the closest codec + residual.
+- Names that can't be tree paths (unsafe per `safe_name`, duplicates, a name that is another part's folder): `part=<n>`, plain bytes at `.zippy/part/<n>[.ext]` (extension kept for LFS and diffs).
+- Entries that can't be unpacked (encrypted, Deflate64/other methods, truncated deflate): `opaque=1`, stored bytes at `.zippy/opaque/<n>`; the writer gets them with CRC/size 0 and the layout patch restores the headers. Logged as a warning.
+- Measured: suite 108 passed, 1 skipped, 4 xfailed; `--corpus playground/inputs` 36 passed; the 20,187 real documents rebuild byte-identical; 18,752 pointers identical, 1,435 differ only by phase 1's deduced parts; none uses layout/part/codec/opaque; the stub detection never triggers on them. `bench_versions.py`, 21 versions after gc, phase 1 -> 2 (helper): zip64 319 -> 65 KiB, sfx-prefix 267 -> 65 KiB (4.1 KB layout patch, mostly the stub), lzma 310 -> 85 KiB, bzip2 374 -> 85 KiB.
+- Test expectations: `ZIP_STRUCTURES` in `tests/framework/documents.py` lists the features each structure must show (`layout`, `codec`, `part`, `opaque`, `residual`, `pointer`, `original`).
 
 Rejected: a token-listing tier (the 2025 `fallback_compressor.py`): larger than raw, not delta-friendly.
 
 Measured 2026-12-02 (`ZIPPY_DEDUCE=0` turns the search off, for measurements only):
 - The 2,107 documents of the 20k set that needed preflate (§8.22), in memory, 12 processes: all byte-identical; 2,823 of 4,745 preflate parts now deduced, 920 documents no longer need the helper, preflate bytes 842 KB -> 598 KB. Clean median 29 ms -> 653 ms per document, p99 0.38 -> 4.5 s, max 1.8 -> 20.7 s (taken while another benchmark ran); smudge unchanged (~8-10 ms). Two-stage search vs every candidate on 152 sampled parts: same hits, 14% of the time.
 - `tests/perf/bench_versions.py` (one ~50 KB document, 21 versions, one paragraph each, after `git gc`), old -> new: zlib 2/3/12 with helper 90 -> 85 KiB, without helper 458 -> 85 KiB (raw parts); .NET flush tail without helper 444 -> 85 KiB; full flush every 4 KB 133/162 -> 85 KiB; stored blocks with odd padding 94 -> 90 KiB. `git add` per version 0.1-0.7 s -> 0.1-2.6 s.
-- Not done: reusing the previous version's model as a hint (fast, but the same bytes could then get another pointer); libdeflate/zopfli/Go producers; phase 2 = describing the zip layouts still stored whole (zip64, other methods, extra bytes, duplicate/unsafe names).
+- Not done: reusing the previous version's model as a hint (fast, but the same bytes could then get another pointer); libdeflate/zopfli/Go producers; Deflate64 and encrypted parts (opaque, whole per version).
 
 ### Parts container
 One ref `refs/zippy/parts`: commit -> tree `ab/cd/<parts tree oid>`. Append-only, merged by union, never conflicts. Fetch refspec `+refs/zippy/parts:refs/zippy-remotes/<remote>/parts`; smudge fetches the container on demand.
@@ -193,6 +206,8 @@ git grep -c --cached ' preflate='                        # parts on the fallback
 git grep -c --cached ' deflate='                         # parts with a deduced model
 git grep -c --cached ' residual=1'                       # parts with a residual
 git grep -l --cached '^PROFILE original'                 # stored whole
+git grep -l --cached 'layout=1'                          # layout patch
+git grep -c --cached ' opaque=1'                         # parts kept as stored bytes
 ```
 
 ## 7. Test suite (`tests/`, see `tests/README.md`)

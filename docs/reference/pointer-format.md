@@ -32,7 +32,7 @@ Lines appear in this order.
 | `HASH <sha256>` | yes | SHA-256 of the exact document bytes; smudge refuses to write a document that doesn't match |
 | `PROFILE <name>` | yes | The compression profile most parts use, or `fallback`, or `original` |
 | `FALLBACK preflate-rs/<version>` | when any entry has `preflate=` | The preflate-rs version that made the corrections |
-| `ARCHIVE comment=<hex>` | when the zip has a comment | The archive comment |
+| `ARCHIVE [comment=<hex>] [layout=1]` | when the zip has a comment or a layout patch | The archive comment; `layout=1`: the patch from the writer's output to the original zip's headers and extra bytes is at `.zippy/layout` |
 | `DEFAULTS <field>=<value> ...` | yes, except for `original` | Header values an `ENTRY` doesn't repeat |
 | `ENTRY <name> [<field>=<value> ...]` | one per zip entry, in archive order | Entry name and anything that differs from `DEFAULTS` |
 
@@ -60,7 +60,7 @@ Used on `DEFAULTS` and, where they differ, on `ENTRY`:
 
 ## Entry fields
 
-At most one of `flush=`/`breaks=`, `preflate=`, `deflate=` and `raw=` appears on an entry.
+At most one of `flush=`/`breaks=`, `preflate=`, `deflate=`, `codec=`, `opaque=` and `raw=` appears on an entry.
 
 | Field | Meaning |
 |---|---|
@@ -70,7 +70,10 @@ At most one of `flush=`/`breaks=`, `preflate=`, `deflate=` and `raw=` appears on
 | `preflate=<base64>` | preflate-rs corrections for this part |
 | `deflate=<engine>-<level>-<memLevel>-<windowBits>-<strategy>` | A compressor model clean deduced for this part; engine `zlib` or `ng` (zlib-ng 2.2) |
 | `events=<gaps>` | With `deflate=`: where the producer flushed. Each gap is followed by the flushes at that offset: `B` Z_BLOCK, `P` partial, `S` sync, `F` full |
-| `residual=1` | With `deflate=`: the model is close but not exact; the patch to the original stream is at `.zippy/residual/<name>` |
+| `codec=<name>` | A bzip2 or LZMA part: `bzip2-<level>` or `lzma-<preset>[e]-<header hex>` |
+| `residual=1` | With `deflate=` or `codec=`: the model is close but not exact; the patch to the original stream is at `.zippy/residual/<name>` (`.zippy/residual/.zippy/part/<n>` with `part=`) |
+| `part=<n>` | The entry's name can't be a path in the tree (a duplicate, `..`, `.git`, another part's folder); its plain bytes are at `.zippy/part/<n>[.ext]`. `n` is the entry's position, from 0 |
+| `opaque=1` | The entry can't be unpacked (encrypted, unsupported method, damaged); its stored bytes are at `.zippy/opaque/<n>` |
 | `raw=1` | Read but no longer written: the original compressed bytes are at `.zippy/raw/<name>` |
 
 `flush=`, `breaks=` and `events=` list gaps: the first number is the offset from the start of the part, each next one the distance from the previous one.

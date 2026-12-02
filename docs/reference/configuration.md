@@ -77,5 +77,8 @@ A parts tree holds the document's entries at their own names, plus reserved path
 | Path | Content |
 |---|---|
 | `.zippy/residual/<entry name>` | The patch from a part's closest deduced model to its original stream (`residual=1`) |
+| `.zippy/part/<n>[.ext]` | The plain bytes of entry `n` when its name can't be used (`part=<n>`) |
+| `.zippy/opaque/<n>` | The stored bytes of entry `n` when it can't be unpacked (`opaque=1`) |
+| `.zippy/layout` | The layout patch (`ARCHIVE layout=1`) |
 | `.zippy/raw/<entry name>` | Read but no longer written: original compressed bytes (`raw=1`) |
 | `.zippy/original` | The whole document, for `PROFILE original` |
