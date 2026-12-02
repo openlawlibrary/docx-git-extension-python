@@ -827,11 +827,9 @@ def clean_bytes(repo, path: str, docx_bytes: bytes) -> bytes:
     # being cleaned (stash, checkout, re-add).
     rel_path = path.replace("\\", "/")
     logging.info(f"Cleaning {rel_path}: {len(docx_bytes)} bytes")
-    if not docx_bytes:
-        # An empty payload would otherwise be stored as a valid pointer to an
-        # empty tree, which smudge cannot turn back into a document.
-        logging.error(f"{path}: git handed us 0 bytes; refusing to write a pointer")
-        raise CleanRefused(f"{path} is empty, refusing to clean")
+    # An empty file (Windows Explorer's "New > Microsoft Word Document" makes
+    # one) is not a zip, so it is stored whole like any other: a 5-line
+    # `PROFILE original` pointer to a tree holding an empty .zippy/original.
 
     if pointer_format.is_pointer(docx_bytes):
         # The worktree holds a pointer rather than a document, so a checkout

@@ -36,5 +36,5 @@ The Python implementation starts one filter process per git command and handles 
 
 - Windows is a target but hasn't been tested yet.
 - Encrypted parts, and parts compressed with a method other than deflate, bzip2 and LZMA (Deflate64, for example), are kept as their stored bytes: each version of such a part costs its whole size. The document's other parts are unpacked as usual.
-- Empty files are refused.
+- Empty (0-byte) files and other files that aren't zips are stored whole.
 - Producers without a profile yet (for example Google Docs, Apple Pages and WPS/OnlyOffice exports) are handled by the fallback, at a small extra cost per part.

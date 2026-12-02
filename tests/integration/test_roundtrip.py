@@ -180,9 +180,16 @@ def test_shared_image_stored_once(pushed_repo):
     checks.check_fresh_clone(pushed_repo)
 
 
-@pytest.mark.parametrize("pushed_repo", [{"documents": {"broken.docx": not_a_zip()}}], indirect=True)
+@pytest.mark.parametrize("pushed_repo", [
+    pytest.param({"documents": {"broken.docx": not_a_zip()}}, id="not_a_zip"),
+    pytest.param({"documents": {"empty.docx": b""}}, id="empty"),
+], indirect=True)
 def test_not_a_zip_still_checks_out(pushed_repo):
-    checks.check_fresh_clone(pushed_repo)
+    """Not a zip, including a 0-byte file: stored whole, checks out as it was."""
+    name = pushed_repo.publisher.documents()[0]
+    assert pushed_repo.publisher.pointer("HEAD", name)["PROFILE"] == "original"
+    fresh = checks.check_fresh_clone(pushed_repo)
+    assert fresh.read(name) == pushed_repo.publisher.read(name)
 
 
 @pytest.mark.parametrize("pushed_repo", [
@@ -260,3 +267,17 @@ def test_corpus_document(scenario, corpus_document):
     checks.check_status_clean(fresh)
     fresh.run("add", "--renormalize", ".")
     checks.check_status_clean(fresh)
+
+
+def test_track_ignores_office_lock_files(scenario):
+    """`git zippy track` adds Word's and LibreOffice's lock files to .gitignore
+    once, so `git add -A` next to an open document does not commit them."""
+    p = scenario.clone("publisher")
+    tasks.track(p, ["*.docx"], message=None)
+    tasks.track(p, ["*.odt"], message=None)
+    ignore = p.read(".gitignore").decode().splitlines()
+    assert ignore.count("~$*") == 1 and ignore.count(".~lock.*#") == 1
+    p.write("~$a.docx", b"\x05owner lock file")
+    p.write(".~lock.a.docx#", b"lock")
+    p.run("add", "-A")
+    assert p.git("ls-files").split() == [".gitattributes", ".gitignore"]

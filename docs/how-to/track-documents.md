@@ -12,10 +12,12 @@ This guide shows you how to make zippygit store a repository's documents unpacke
 
    Quote the patterns so the shell doesn't expand them. To keep images inside documents in Git LFS, add `--lfs` (see [How to keep document images in Git LFS](store-images-in-lfs.md)).
 
-2. Commit `.gitattributes`, so every clone uses the same rules:
+   It also adds the lock files that Word (`~$report.docx`) and LibreOffice (`.~lock.report.docx#`) leave next to an open document to `.gitignore`, so `git add -A` doesn't pick them up.
+
+2. Commit `.gitattributes` and `.gitignore`, so every clone uses the same rules:
 
    ```bash
-   git add .gitattributes
+   git add .gitattributes .gitignore
    git commit -m "Store documents with zippygit"
    ```
 

@@ -99,7 +99,7 @@ def mode_env(mode: str, env: dict, jobs: int) -> dict:
 def new_repo(path: Path, docs: dict, env: dict) -> None:
     run(["git", "init", "-q", str(path)], path.parent, env)
     run(["git", "zippy", "track", *(f"*{k}" for k in KINDS), "--lfs"], path, env)
-    run(["git", "add", ".gitattributes"], path, env)
+    run(["git", "add", ".gitattributes", ".gitignore"], path, env)
     run(["git", "commit", "-qm", "attributes"], path, env)
     for name, src in docs.items():
         shutil.copyfile(src, path / name)

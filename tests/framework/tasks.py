@@ -28,7 +28,7 @@ def track(repo, patterns: Sequence[str] = DEFAULT_PATTERNS, lfs=True,
     elif lfs:
         args.append(f"--lfs={lfs}")
     repo.run("zippy", "track", *args)
-    repo.run("add", ".gitattributes")
+    repo.run("add", ".gitattributes", ".gitignore")   # as docs/how-to/track-documents.md
     if message:
         commit(repo, message)
 
