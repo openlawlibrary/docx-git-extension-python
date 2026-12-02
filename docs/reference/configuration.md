@@ -8,7 +8,7 @@
 | Python | 3 | everything |
 | `pygit2` | | everything |
 | `zlib-ng` (Python package) | 2.2.x | reproducing Word for the web parts; without it they go to the fallback |
-| `zippy-preflate` helper | built from `preflate-helper/`, preflate-rs 0.7.6, Rust 1.89 or newer | fallback compression; without it, parts no profile reproduces are stored raw |
+| `zippy-preflate` helper | built from `preflate-helper/`, preflate-rs 0.7.6, Rust 1.89 or newer | fallback compression; without it, parts no profile or deduced model reproduces get a residual |
 | Git LFS | | `zippy-lfs` |
 
 A shared system zlib is also needed for the `msword` profile.
@@ -76,5 +76,6 @@ A parts tree holds the document's entries at their own names, plus reserved path
 
 | Path | Content |
 |---|---|
-| `.zippy/raw/<entry name>` | The original compressed bytes of a part no profile or fallback reproduced (`raw=1`) |
+| `.zippy/residual/<entry name>` | The patch from a part's closest deduced model to its original stream (`residual=1`) |
+| `.zippy/raw/<entry name>` | Read but no longer written: original compressed bytes (`raw=1`) |
 | `.zippy/original` | The whole document, for `PROFILE original` |

@@ -28,9 +28,11 @@ Profile names are part of the pointer format. A profile is never changed once re
 
 ## When no profile fits
 
-Not every compressor is known. For parts no profile reproduces, zippygit uses a fallback: **preflate-rs** models the compressed stream and records only how the real stream differs from its prediction, typically a few dozen bytes. Clean checks every correction by rebuilding the stream before recording it. Because the correction format can change between preflate-rs releases, the pointer records the version, and smudge refuses to use any other.
+Not every compressor is known. Most are zlib or zlib-ng underneath, with some settings and some pattern of flushes, and both can be recovered: clean tries the settings until one reproduces the stream, and reads the flushes from the stream itself, since each kind leaves a recognisable empty block. The pointer then names the settings (`deflate=`) and the flushes (`events=`), and the part rebuilds with nothing extra stored.
 
-If even that fails, the part's original compressed bytes are kept as they are (a **raw** part), next to its uncompressed version, which stays for diffs. And if the zip as a whole can't be described, the document is stored **whole**. These last two tiers cost more space but mean every document can be committed and checked out.
+For parts no such model reproduces, zippygit uses a fallback: **preflate-rs** models the compressed stream and records only how the real stream differs from its prediction, typically a few dozen bytes. Clean checks every correction by rebuilding the stream before recording it. Because the correction format can change between preflate-rs releases, the pointer records the version, and smudge refuses to use any other.
+
+If even that fails, the part gets the closest model plus a **residual**: a patch holding only the bytes the model gets wrong. Compressed bytes are never kept as they are, because one edit re-encodes the rest of the stream and every version would cost the whole part again. And if the zip as a whole can't be described, the document is stored **whole**. These last two tiers can cost more space but mean every document can be committed and checked out.
 
 ## The final check
 

@@ -31,6 +31,7 @@ import logging
 import zlib
 import block_breaks
 import compression_profiles
+import deduce
 import lfs_parts
 import pointer_format
 import preflate_fallback
@@ -311,7 +312,7 @@ def _preflate_corrections(items: List[Dict], only=None):
     (fallback tool/version or None, {item index: corrections}, {item index:
     why it has none}). The helper verifies each one by rebuilding the stream,
     so what is recorded does rebuild. Entries without corrections - preflate
-    cannot model them, or there is no helper here - are stored raw instead.
+    cannot model them, or there is no helper here - get a residual instead.
     """
     deflated = [i for i, it in enumerate(items)
                 if it['method'] == METHOD_DEFLATE and not it['is_dir'] and it['comp']
@@ -336,21 +337,73 @@ def _preflate_corrections(items: List[Dict], only=None):
     return tool, corrections, failed
 
 
-def pointer_entries(items: List[Dict], assign, profile: str, corrections=None, raw=()) -> List[Dict]:
+# Set ZIPPY_DEDUCE=0 to skip the compressor search (measurements only: it
+# changes the pointers clean writes).
+DEDUCE_ENV = "ZIPPY_DEDUCE"
+
+
+def _deduce_models(items: List[Dict], todo):
+    """
+    deduce.py for the entries no profile reproduces, largest first; models
+    found earlier in the document are tried first on the next ones (producers
+    use one compressor for a whole package, and the order depends only on the
+    document, so the result stays deterministic). Returns ({item index: exact
+    model}, {item index: closest model}).
+    """
+    found, closest, hints = {}, {}, []
+    if os.environ.get(DEDUCE_ENV, "1") == "0":
+        return found, closest
+    for i in sorted(todo, key=lambda i: (-len(items[i]['comp']), i)):
+        r = deduce.deduce(items[i]['data'], items[i]['comp'], hints)
+        if r.model is not None:
+            found[i] = r.model
+            if r.model.params() not in hints:
+                hints.append(r.model.params())
+            logging.info(f"Deduced {items[i]['name']}: deflate={r.model.params_text()} "
+                         f"events={r.model.events_text() or '-'} ({r.tried} tried)")
+        else:
+            closest[i] = r.nearest
+            logging.info(f"No compressor model reproduces {items[i]['name']} ({r.tried} tried)")
+    return found, closest
+
+
+DEFAULT_MODEL = deduce.Model('zlib', 6, 8, 15, 0)
+
+
+def _residuals(items: List[Dict], todo: Dict[int, str], closest) -> Dict[int, Tuple]:
+    """{item index: (model, patch, why)}: the closest model and the patch from
+    its output to the original stream, for every entry nothing reproduces."""
+    out = {}
+    for i, why in todo.items():
+        data, comp = items[i]['data'], items[i]['comp']
+        model, patch = deduce.best_residual(data, comp, closest.get(i) or [DEFAULT_MODEL])
+        if deduce.apply_patch(deduce.compress(data, model), patch) != comp:   # never unverified
+            raise RuntimeError(f"residual for {items[i]['name']} does not rebuild it")
+        out[i] = (model, patch, why)
+    return out
+
+
+def pointer_entries(items: List[Dict], assign, profile: str, corrections=None,
+                    models=None, residual=None) -> List[Dict]:
     """
     The pointer's entry list: each entry with its profile (when not the
-    document's `profile`) and breaks, its fallback corrections, or its raw flag.
+    document's `profile`) and breaks, its fallback corrections, or its deduced
+    compressor model (and residual flag).
     `assign` is _choose_profile's {item index: (profile name, kind, offsets)}.
     """
-    corrections = corrections or {}
+    corrections, models, residual = corrections or {}, models or {}, residual or {}
     out = []
     for i, it in enumerate(items):
         name, kind, offs = assign.get(i, (None, compression_profiles.BREAK_NONE, ()))
         e = dict(it['entry'])
+        model = models.get(i) or (residual[i][0] if i in residual else None)
         e['policy'] = dict(e['policy'], flush_offsets=tuple(offs),
                            break_kind=kind if offs else compression_profiles.BREAK_NONE,
-                           preflate=corrections.get(i), raw=i in raw,
-                           profile=name if name and name != profile else None)
+                           preflate=corrections.get(i), raw=False,
+                           profile=name if name and name != profile else None,
+                           deflate=model.params_text() if model else None,
+                           events=model.events_text() if model else "",
+                           residual=i in residual)
         logging.debug(
             f"entry {it['name']!r}: method={it['method']} dir={it['is_dir']} "
             f"comp={len(it['comp'])} uncomp={it['usize']} profile={name or '-'} "
@@ -389,7 +442,7 @@ def _check_container(buf: bytes, items: List[Dict], comment: bytes,
 def plan_document(buf: bytes) -> Dict:
     """
     Unpack `buf` and decide how the document is stored: mode 'pointer'
-    (profile or fallback, some entries possibly raw) or mode 'original'
+    (profile, deduced model or fallback, some entries with a residual) or mode 'original'
     (stored whole), with the reason. 'parts' is what goes into the parts tree
     besides git-zippy's own files ({path: bytes}), 'dirs' the directory
     entries, which stay in the tree even when empty.
@@ -426,25 +479,32 @@ def plan_document(buf: bytes) -> Dict:
 
     profile_name, assign = _choose_profile(items)
     # A deflated entry with no compressed bytes at all is not a deflate stream
-    # anything can reproduce; keep its (empty) bytes.
-    raw = {i: "it has no deflate data" for i, it in enumerate(items)
-           if it['method'] == METHOD_DEFLATE and not it['is_dir'] and not it['comp']}
-    # Every other deflated entry no profile reproduces goes to the fallback,
-    # and what the fallback cannot model is kept raw.
+    # anything can reproduce: a residual (deleting the model's 2 bytes) says so.
+    unexplained = {i: "it has no deflate data" for i, it in enumerate(items)
+                   if it['method'] == METHOD_DEFLATE and not it['is_dir'] and not it['comp']}
+    # Every other deflated entry no profile reproduces: deduce its compressor;
+    # what no model reproduces goes to the fallback (preflate); what that
+    # cannot model gets the closest model plus a residual. Nothing is stored
+    # as its compressed bytes.
     rest = {i for i, it in enumerate(items)
             if it['method'] == METHOD_DEFLATE and not it['is_dir'] and it['comp']
             and i not in assign}
-    fallback, corrections = None, {}
+    fallback, corrections, models, closest = None, {}, {}, {}
+    if rest:
+        models, closest = _deduce_models(items, rest)
+        rest -= set(models)
     if rest:
         fallback, corrections, failed = _preflate_corrections(items, rest)
-        raw.update(failed)
+        unexplained.update(failed)
+    residual = _residuals(items, unexplained, closest)
     if profile_name:
         logging.info(f"Recording compression profile: {profile_name}")
     else:
         profile_name = pointer_format.FALLBACK_PROFILE
     return {'mode': 'pointer', 'items': items, 'profile': profile_name, 'assign': assign,
             'fallback': fallback if corrections else None, 'corrections': corrections,
-            'raw': raw, 'comment': comment, 'parts': parts, 'dirs': dirs}
+            'models': models, 'residual': residual, 'comment': comment, 'parts': parts,
+            'dirs': dirs}
 
 
 def write_tree(repo, files: Dict[str, bytes], dirs=(), lfs_extensions=frozenset()) -> str:
@@ -505,14 +565,14 @@ def store_document(repo, buf: bytes, doc_hash: str, lfs_extensions=frozenset(),
         files[zip_layout.ORIGINAL] = buf
     else:
         items = plan['items']
-        for i in plan['raw']:
-            files[f"{zip_layout.RAW_DIR}/{items[i]['name']}"] = items[i]['comp']
-        if plan['raw']:
-            size = sum(len(items[i]['comp']) for i in plan['raw'])
-            reasons = sorted(set(plan['raw'].values()))
-            sys.stderr.write(f"[zippy] {display}: {len(plan['raw'])} part(s) stored as their "
-                             f"original compressed bytes ({size:,} bytes): "
-                             f"{'; '.join(reasons)}\n")
+        for i, (_, patch, _) in plan['residual'].items():
+            files[f"{zip_layout.RESIDUAL_DIR}/{items[i]['name']}"] = patch
+        if plan['residual']:
+            size = sum(len(p) for _, p, _ in plan['residual'].values())
+            comp = sum(len(items[i]['comp']) for i in plan['residual'])
+            reasons = sorted(set(w for _, _, w in plan['residual'].values()))
+            logging.warning(f"{display}: {len(plan['residual'])} part(s) with a residual "
+                            f"({size:,} of {comp:,} compressed bytes): {'; '.join(reasons)}")
     try:
         tree_oid = write_tree(repo, files, plan['dirs'], lfs_extensions)
     except ValueError as e:
@@ -526,9 +586,10 @@ def store_document(repo, buf: bytes, doc_hash: str, lfs_extensions=frozenset(),
     if plan['mode'] == 'original':
         return tree_oid, pointer_format.write(tree_oid, doc_hash, pointer_format.ORIGINAL_PROFILE, [])
     entries = pointer_entries(plan['items'], plan['assign'], plan['profile'],
-                              plan['corrections'], plan['raw'])
+                              plan['corrections'], plan['models'], plan['residual'])
     logging.info(f"{len(entries)} entries, profile {plan['profile']}, "
-                 f"{len(plan['corrections'])} with preflate data, {len(plan['raw'])} raw")
+                 f"{len(plan['models'])} deduced, {len(plan['corrections'])} with preflate data, "
+                 f"{len(plan['residual'])} with a residual")
     return tree_oid, pointer_format.write(tree_oid, doc_hash, plan['profile'], entries,
                                           plan['fallback'], plan['comment'])
 

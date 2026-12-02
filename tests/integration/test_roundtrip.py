@@ -191,13 +191,17 @@ def test_not_a_zip_still_checks_out(pushed_repo):
 ], indirect=True)
 def test_zip_structure(pushed_repo):
     """Every zip checks out byte-identical, stored the way the pointer spec
-    says: described by the pointer, with a raw part, or whole (CLAUDE.md §4,
-    "Fallback and last resort")."""
+    says: described by the pointer (a profile, a deduced compressor model,
+    preflate, or a model plus a residual), or whole (CLAUDE.md §4, "Fallback
+    and last resort"). No part is ever kept as its compressed bytes."""
     expect = pushed_repo.config["expect"]
     text = pushed_repo.publisher.pointer_text("HEAD", "odd.docx").decode()
     profile = pushed_repo.publisher.pointer("HEAD", "odd.docx")["PROFILE"]
     assert (profile == "original") == (expect == "original"), f"PROFILE {profile}, expected {expect}"
-    assert (" raw=1" in text) == (expect == "raw"), text
+    assert " raw=1" not in text, text
+    assert (" residual=1" in text) == (expect == "residual"), text
+    if expect == "deduced":
+        assert " deflate=" in text and " preflate=" not in text, text
     checks.check_fresh_clone(pushed_repo)
 
 

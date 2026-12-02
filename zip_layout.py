@@ -14,8 +14,10 @@ always checks out.
 
 Paths in the parts tree that are git-zippy's own, never a document's:
 
-    .zippy/raw/<entry name>   original compressed bytes of an entry that no
-                              profile and no fallback reproduces (ENTRY raw=1)
+    .zippy/residual/<entry name>  the patch from an entry's deduced model to
+                              its original stream (ENTRY residual=1)
+    .zippy/raw/<entry name>   original compressed bytes (ENTRY raw=1; read,
+                              no longer written)
     .zippy/original           the whole document, for PROFILE original
 """
 
@@ -30,6 +32,7 @@ METHOD_STORE, METHOD_DEFLATE = 0, 8
 
 RESERVED = ".zippy"
 RAW_DIR = ".zippy/raw"
+RESIDUAL_DIR = ".zippy/residual"
 ORIGINAL = ".zippy/original"
 
 # What a directory entry holds: nothing when stored, the 2-byte empty deflate

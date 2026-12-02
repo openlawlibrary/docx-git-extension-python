@@ -41,7 +41,7 @@ You need:
    cargo build --release --manifest-path ~/zippygit/preflate-helper/Cargo.toml
    ```
 
-   Without it, document parts that no compression profile reproduces are stored as their original compressed bytes, which costs more space. A document added on a machine without the helper also gets a different pointer than on a machine with it.
+   Without it, document parts that neither a compression profile nor a deduced compressor model reproduces are stored as a closest model plus a residual, which can cost more space. A document added on a machine without the helper also gets a different pointer than on a machine with it.
 
 5. Configure git:
 

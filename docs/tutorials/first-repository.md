@@ -46,7 +46,7 @@ git zippy install --python ~/zippy-tutorial/.venv/bin/python
 
 ```
 git zippy 0.1.0: filter configured (~/.gitconfig), python /home/you/zippy-tutorial/.venv/bin/python
-  note: no zippy-preflate helper; parts no profile reproduces are stored as their original compressed bytes (larger). Build it: ...
+  note: no zippy-preflate helper; parts nothing else reproduces get a residual (larger). Build it: ...
 ```
 
 The note about the helper is expected; this tutorial's document doesn't need it. zippygit is now configured for every repository on this machine, the way `git lfs install` works.

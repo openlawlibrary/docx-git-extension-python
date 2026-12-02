@@ -15,8 +15,9 @@ DEFAULTS ver=20 flags=0 method=8 time=0 date=33 made=45 cdver=20 cdtime=0 cddate
 ENTRY [Content_Types].xml
 ENTRY word/document.xml flush=27118,40102
 ENTRY customXml/item1.xml flags=6 profile=sharepoint-fast breaks=812
+ENTRY word/settings.xml deflate=zlib-1-7-15-0 events=6589PS
 ENTRY docProps/app.xml preflate=AAAECgAEIAFM...
-ENTRY word/odd.xml raw=1
+ENTRY word/odd.xml deflate=zlib-0-8-15-0 residual=1
 ```
 
 ## Lines
@@ -59,17 +60,20 @@ Used on `DEFAULTS` and, where they differ, on `ENTRY`:
 
 ## Entry fields
 
-At most one of `flush=`/`breaks=`, `preflate=` and `raw=` appears on an entry.
+At most one of `flush=`/`breaks=`, `preflate=`, `deflate=` and `raw=` appears on an entry.
 
 | Field | Meaning |
 |---|---|
-| `profile=<name>` | This part uses another profile than the `PROFILE` line. Never combined with `preflate=` or `raw=`. |
+| `profile=<name>` | This part uses another profile than the `PROFILE` line. Never combined with `preflate=`, `deflate=` or `raw=`. |
 | `flush=<gaps>` | Word: uncompressed offsets of the full flushes inside the part |
 | `breaks=<gaps>` | Other producers: uncompressed offsets where blocks were cut early |
 | `preflate=<base64>` | preflate-rs corrections for this part |
-| `raw=1` | The original compressed bytes are at `.zippy/raw/<name>` |
+| `deflate=<engine>-<level>-<memLevel>-<windowBits>-<strategy>` | A compressor model clean deduced for this part; engine `zlib` or `ng` (zlib-ng 2.2) |
+| `events=<gaps>` | With `deflate=`: where the producer flushed. Each gap is followed by the flushes at that offset: `B` Z_BLOCK, `P` partial, `S` sync, `F` full |
+| `residual=1` | With `deflate=`: the model is close but not exact; the patch to the original stream is at `.zippy/residual/<name>` |
+| `raw=1` | Read but no longer written: the original compressed bytes are at `.zippy/raw/<name>` |
 
-`flush=` and `breaks=` list gaps: the first number is the offset from the start of the part, each next one the distance from the previous one.
+`flush=`, `breaks=` and `events=` list gaps: the first number is the offset from the start of the part, each next one the distance from the previous one.
 
 ## Encoding
 

@@ -227,7 +227,10 @@ def document_for(path: str, spec, seed: int = 0):
 # Ported from the earlier playground suite (its case 18). Each builder returns
 # bytes; ZIP_STRUCTURES maps a name to (builder, how clean must store it):
 #   "pointer"   unpacked, every part rebuilt by a profile or preflate
-#   "raw"       unpacked, at least one part kept as its compressed bytes (raw=1)
+#   "deduced"   unpacked, no profile fits: parts rebuilt from a deduced compressor
+#               model (deflate=), no preflate, no residual
+#   "residual"  unpacked, at least one part rebuilt from its closest model plus
+#               a residual patch (residual=1); nothing is kept as compressed bytes
 #   "original"  the whole document at .zippy/original (PROFILE original)
 
 def _base(seed: int = 0) -> Document:
@@ -310,9 +313,39 @@ def _deflate(data: bytes, level: int = 6) -> bytes:
     return c.compress(data) + c.flush()
 
 
+def _deflate_as(data: bytes, level: int, memlevel: int, wbits: int, strategy: int = 0,
+                tail: str = "", flush_every: int = 0, flush=zlib.Z_FULL_FLUSH) -> bytes:
+    """Deflate the way some unknown producer might: odd settings, flushes
+    every `flush_every` bytes, and `tail` flushes (P/S/F) before finishing."""
+    c = zlib.compressobj(level, zlib.DEFLATED, -wbits, memlevel, strategy)
+    out = b""
+    step = flush_every or len(data) or 1
+    for i in range(0, len(data), step):
+        out += c.compress(data[i:i + step])
+        if flush_every and i + step < len(data):
+            out += c.flush(flush)
+    modes = {"P": zlib.Z_PARTIAL_FLUSH, "S": zlib.Z_SYNC_FLUSH, "F": zlib.Z_FULL_FLUSH}
+    for t in tail:
+        out += c.flush(modes[t])
+    return out + c.flush()
+
+
+def _unknown_producer(**how) -> bytes:
+    return _raw_zip([(n, 0, 8, _deflate_as(d, **how), d) for n, d in _parts()])
+
+
+def with_empty_deflate_data() -> bytes:
+    """A deflated entry with no compressed bytes at all (a 0-byte part some
+    writers store that way): not a stream any model writes."""
+    entries = [(n, 0, 8, _deflate(d), d) for n, d in _parts()]
+    entries.append(("word/empty.xml", 0, 8, b"", b""))
+    return _raw_zip(entries)
+
+
 def with_unmodellable_part() -> bytes:
     """A valid deflate stream (one stored block) with non-zero padding bits: no
-    profile and no preflate correction reproduces it, so the part is kept raw."""
+    profile, no deduced model and no preflate correction reproduces it: the
+    closest model plus a residual (the one byte it gets wrong)."""
     entries = [(n, 0, 8, _deflate(d), d) for n, d in _parts()]
     d = b"hello world, stored with non-zero padding bits"
     odd = bytes([0xF9]) + struct.pack("<HH", len(d), 0xFFFF ^ len(d)) + d
@@ -341,7 +374,18 @@ ZIP_STRUCTURES = {
     "non_ascii_part_names": (lambda: _zip(_parts() + [("word/media/слика ü 图.png", png(3, 2000))]),
                              "pointer"),
     "level_9": (lambda: _raw_zip([(n, 2, 8, _deflate(d, 9), d) for n, d in _parts()]), "pointer"),
-    "unmodellable_part": (with_unmodellable_part, "raw"),
+    "unmodellable_part": (with_unmodellable_part, "residual"),
+    "empty_deflate_data": (with_empty_deflate_data, "residual"),
+    "unknown_zlib_settings": (lambda: _unknown_producer(level=2, memlevel=3, wbits=12), "deduced"),
+    "unknown_huffman_only": (lambda: _unknown_producer(level=6, memlevel=7, wbits=15, strategy=2),
+                             "deduced"),
+    "unknown_partial_sync_tail": (lambda: _unknown_producer(level=3, memlevel=5, wbits=15,
+                                                            tail="PS"), "deduced"),
+    "unknown_full_flushes": (lambda: _unknown_producer(level=4, memlevel=6, wbits=14,
+                                                       flush_every=700), "deduced"),
+    "unknown_sync_flushes": (lambda: _unknown_producer(level=7, memlevel=9, wbits=15,
+                                                       flush_every=900, flush=zlib.Z_SYNC_FLUSH),
+                             "deduced"),
     "zip64": (with_zip64, "original"),
     "lzma": (lambda: _zip(_parts(), method=zipfile.ZIP_LZMA), "original"),
     "encrypted_entry": (with_encrypted_entry, "original"),

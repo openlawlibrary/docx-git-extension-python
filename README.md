@@ -134,10 +134,21 @@ cargo build --release --manifest-path preflate-helper/Cargo.toml
 
 It is found at `$ZIPPY_PREFLATE`, then `preflate-helper/target/release/`, then on `PATH`; `git zippy env` prints which one is used. One helper process handles a whole document, its parts in parallel. Clean verifies every correction by rebuilding the stream inside the helper, so nothing is recorded that would not rebuild.
 
-## Last resort: every document checks out
-Two tiers behind the profiles and preflate, so no document is ever stored in a state it cannot be rebuilt from:
+## Deduced compressors (before preflate)
+A part no profile reproduces is first given to `deduce.py`, which works out how it was compressed from the stream itself: zlib or zlib-ng, level, memLevel, window size and strategy (by trying them, each stopped at the first differing block), and where the producer flushed (every sync, full or partial flush leaves an empty block, and `Z_BLOCK` a block cut early; inflate reports them all). The result rebuilds the part from its plain bytes alone - no helper, nothing stored:
 
-- **One part** that neither a profile nor preflate reproduces - or any fallback part on a machine without the helper - keeps its original compressed bytes, at `.zippy/raw/<entry name>` in the parts tree, next to its plain version (which stays for diffs). Its `ENTRY` line gets `raw=1`, and smudge copies the bytes back as they are. They go to LFS when the part type does. Clean says how many parts and bytes, and why.
+```
+ENTRY word/document.xml deflate=zlib-1-7-15-0 events=42725PS
+```
+
+`events=` lists gaps (like `breaks=`) each followed by the flushes at that offset: `B` Z_BLOCK, `P` partial, `S` sync, `F` full. The example is SharePoint's .NET writer: zlib level 1, memLevel 7, a partial and a sync flush before finishing. On the 20k real documents it reproduces 2,823 of the 4,745 parts that used to need preflate.
+
+The search is the slow step of clean (typically 0.1-3 s for a document from an unknown producer; documents a profile matches, and unchanged documents, cost what they did). Smudge never searches. The result depends only on the document, so the pointer is the same on every machine.
+
+## Last resort: every document checks out
+Two tiers behind the profiles, deduced models and preflate, so no document is ever stored in a state it cannot be rebuilt from:
+
+- **One part** that nothing reproduces exactly - or a fallback part on a machine without the helper - gets the closest deduced model plus a **residual**: the patch from that model's output to the original stream, at `.zippy/residual/<entry name>` in the parts tree. Its `ENTRY` line gets `deflate=... residual=1`. Only the bytes the model gets wrong are stored (7 bytes for a stream with stray padding bits); only a stream no model comes near costs about its own size. A part is never kept as its compressed bytes: those change completely with every edit, so every version would cost the whole part again. Clean logs how many parts and bytes, and why.
 - **The whole document**, when the zip itself cannot be described by the pointer: zip64, encryption, other compression methods (LZMA, Deflate64, bzip2), bytes before, between or after the entries, local and central headers that disagree, duplicate or unsafe entry names, a damaged file. The pointer then says `PROFILE original`, and the file is stored as it is at `.zippy/original` in the parts tree (in LFS when the document uses LFS), with its parts still unpacked beside it for diffs when they can be read. That document costs what it would in plain git.
 
 How clean knows the zip can be described: it lays the archive out again with smudge's own writer (`zip_layout.py`), using the original compressed bytes for the compressed parts, and compares the result with the document byte for byte. No compression is involved, so this costs one pass over the bytes (about 0.04 s on a 17 MB document).
@@ -148,7 +159,7 @@ A document that did not change is not unpacked again: when its bytes are the one
 ZIPPY_FULL_CLEAN=1 git add --renormalize .
 ```
 
-Pointers depend on what clean finds: a fallback document added on a machine without the helper gets `raw=1` entries instead of `preflate=` data, and re-adding it elsewhere would change its pointer. Build the helper on every machine that adds documents; `git zippy env` shows whether it is there.
+Pointers depend on what clean finds: a fallback document added on a machine without the helper gets `residual=1` entries instead of `preflate=` data, and re-adding it elsewhere would change its pointer. Build the helper on every machine that adds documents; `git zippy env` shows whether it is there.
 
 ## Images in Git LFS
 Document parts can be kept in Git LFS instead of the git object store. It is opt-in per document path, with an attribute next to the filter:

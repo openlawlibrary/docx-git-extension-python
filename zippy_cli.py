@@ -118,8 +118,8 @@ def uninstall(args) -> int:
 def _warn_missing():
     import preflate_fallback
     if not preflate_fallback.is_available():
-        print(f"  note: no zippy-preflate helper; parts no profile reproduces are stored as their "
-              f"original compressed bytes (larger). Build it: {preflate_fallback.BUILD_HINT}")
+        print(f"  note: no zippy-preflate helper; parts nothing else reproduces "
+              f"get a residual (larger). Build it: {preflate_fallback.BUILD_HINT}")
     if not shutil.which("git-lfs"):
         print("  note: git-lfs not found; zippy-lfs images cannot be uploaded or downloaded")
 

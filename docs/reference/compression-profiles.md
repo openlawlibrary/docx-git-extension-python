@@ -21,7 +21,7 @@ A profile names the compressor settings that reproduce a part's compressed bytes
 
 | Value | Meaning |
 |---|---|
-| `fallback` | No profile reproduced any part. Each deflated part has `preflate=` corrections or `raw=1`. |
+| `fallback` | No profile reproduced any part. Each deflated part has a deduced `deflate=` model or `preflate=` corrections. |
 | `original` | The pointer can't describe the zip, so the whole document is stored at `.zippy/original`. |
 
 ## Storage tiers
@@ -31,9 +31,10 @@ For each part, clean uses the first tier that reproduces it:
 | Tier | Pointer | Extra storage |
 |---|---|---|
 | 1. Profile | `PROFILE` or `profile=`, maybe `flush=`/`breaks=` | none |
-| 2. Fallback corrections | `preflate=` | typically 30–80 bytes per part |
-| 3. Raw part | `raw=1` | the part's compressed size, on top of the plain part kept for diffs |
-| 4. Whole document | `PROFILE original` | the whole document, as in plain git |
+| 2. Deduced compressor | `deflate=`, maybe `events=` | none |
+| 3. Fallback corrections | `preflate=` | typically 30–80 bytes per part |
+| 4. Closest model + residual | `deflate=` and `residual=1` | the bytes the model gets wrong, at `.zippy/residual/<name>`; about the part's compressed size only when no model comes near |
+| 5. Whole document | `PROFILE original` | the whole document, as in plain git |
 
 A document is stored whole when the zip uses zip64, encryption, a compression method other than stored or deflate, extra bytes before, between or after entries, local and central headers that disagree, duplicate or unsafe entry names, or is damaged.
 
@@ -44,6 +45,7 @@ A document is stored whole when the zip uses zip64, encryption, a compression me
    - the sync-flush profiles when every part ends with a sync flush;
    - otherwise the plain profiles, tried in order of how much of the largest part each reproduces, with block breaks fitted where needed.
 2. **Otherwise, a profile per part**, largest part first: the profiles already used in the document, then every profile the stream's shape allows; exact matches before block-break fits.
-3. **Remaining parts** go to the fallback helper; parts it can't model are stored raw.
+3. **Remaining parts** get a deduced compressor model (`deduce.py`): zlib or zlib-ng parameters found by search, plus the flushes read from the stream.
+4. **Parts no model reproduces** go to the fallback helper; parts it can't model get the closest model and a residual.
 
 The `PROFILE` line names the profile most parts use; other parts carry `profile=`.

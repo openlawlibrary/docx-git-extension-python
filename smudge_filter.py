@@ -18,6 +18,7 @@ import compression_profiles
 import lfs_parts
 import parts_container
 import pointer_format
+import deduce
 import preflate_fallback
 import zippy_setup
 import zip_layout
@@ -56,7 +57,8 @@ def build_docx_bytes(parts: Dict[str, bytes], entries: List[Dict], profile: Dict
     bytes}) and the pointer's entry list (zip_layout.write_archive lays it out).
     Each deflated entry is compressed with its own profile= or else `profile`,
     rebuilt from its preflate corrections (all of a document's in one helper
-    call), or - raw=1 - copied from .zippy/raw/.
+    call), compressed with its deduced model (deflate=, plus the residual
+    patch when residual=1), or - raw=1 - copied from .zippy/raw/.
     """
     rebuilt = _preflate_streams(parts, entries)
 
@@ -72,6 +74,10 @@ def build_docx_bytes(parts: Dict[str, bytes], entries: List[Dict], profile: Dict
             raise ValueError(f'Unsupported method {lfh["method"]} for {name}')
         elif pol.get('raw'):
             comp = _part(parts, f"{zip_layout.RAW_DIR}/{name}")
+        elif pol.get('deflate'):
+            comp = deduce.compress(raw, deduce.parse_model(pol['deflate'], pol.get('events') or ''))
+            if pol.get('residual'):
+                comp = deduce.apply_patch(comp, _part(parts, f"{zip_layout.RESIDUAL_DIR}/{name}"))
         elif id(ent) in rebuilt:
             comp = rebuilt[id(ent)]
         else:
@@ -164,6 +170,11 @@ def recreate_docx(repo, ptr: "pointer_format.Pointer", path: str = "<unknown>"):
     profile_def = profile_for(ptr.profile)
     for name in sorted({e['policy']['profile'] for e in ptr.entries if e['policy'].get('profile')}):
         profile_for(name)                 # unknown or unavailable: fail now
+    for model in sorted({e['policy']['deflate'] for e in ptr.entries if e['policy'].get('deflate')}):
+        engine = deduce.parse_model(model).engine
+        if not deduce.is_available(engine):
+            raise RuntimeError(f"pointer needs the deflate model {model}, but zlib-ng is "
+                               f"missing here: pip install zlib-ng")
     if ptr.fallback:
         # The corrections only mean something to the preflate-rs that made them.
         have = preflate_fallback.version()           # raises when the helper is missing

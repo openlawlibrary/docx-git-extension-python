@@ -24,15 +24,17 @@ EXAMPLE
 
     A document whose parts come from several producers names the most used
     profile on the PROFILE line and the others per entry; parts no profile
-    reproduces use the fallback (preflate) or, failing that, are kept raw:
+    reproduces get a deduced compressor model (deduce.py), else the fallback
+    (preflate), else the closest model plus a residual:
 
     PROFILE aspose-ml#8
     FALLBACK preflate-rs/0.7.6
     DEFAULTS ...
     ENTRY word/document.xml breaks=27118,40102
     ENTRY customXml/item1.xml flags=6 profile=sharepoint-fast
+    ENTRY word/settings.xml deflate=zlib-1-7-15-0 events=6589PS
     ENTRY docProps/app.xml preflate=AAAEDAAEIAE+AP8DAQQAAAQQBAQDAA4AIDDw9zrPvwsT0D2gHJ4=
-    ENTRY word/odd.xml raw=1
+    ENTRY word/odd.xml deflate=zlib-6-8-15-0 residual=1
 
     When no profile reproduces any part, PROFILE is `fallback`.
 
@@ -55,8 +57,8 @@ LINES
     PROFILE <name>          The compression profile of the entries that name
                             none (compression_profiles.py): the one most
                             entries use; `fallback` when no profile reproduces
-                            any entry (entries rebuilt from preflate data or
-                            stored raw); `original` when the zip itself cannot
+                            any entry (entries rebuilt from deduced models,
+                            preflate data or residuals); `original` when the zip itself cannot
                             be described (zip64, gaps, encryption, other
                             compression methods, damaged...) and the document is
                             stored whole at .zippy/original in the parts tree.
@@ -97,13 +99,23 @@ ENTRY FIELDS (all decimal unless noted)
              and compresses the ones it writes differently).
     preflate fallback: base64 of the preflate-rs corrections that rebuild this
              deflated part from its plain bytes.
-    raw      raw=1: neither a profile nor preflate reproduces this part (or the
-             helper was missing); its original compressed bytes are stored at
-             .zippy/raw/<entry name> in the parts tree and copied back as they
-             are. The plain part stays in the tree too, for diffs.
+    deflate  a compressor model clean deduced from the stream (deduce.py):
+             <engine>-<level>-<memLevel>-<windowBits>-<strategy>, engine
+             `zlib` or `ng` (zlib-ng 2.2). Rebuilds the part with no helper.
+    events   with deflate: what the producer called deflate() with, as gaps
+             (like breaks) each followed by the flush letters at that offset:
+             B Z_BLOCK, P Z_PARTIAL_FLUSH, S Z_SYNC_FLUSH, F Z_FULL_FLUSH.
+             `6589PS` = a partial then a sync flush after 6589 bytes.
+    residual with deflate: residual=1 - the model's output is not the original
+             exactly; .zippy/residual/<entry name> in the parts tree holds the
+             patch (deduce.make_patch) that turns one into the other. Only the
+             bytes the model gets wrong are stored.
+    raw      raw=1 (read, no longer written): the original compressed bytes
+             at .zippy/raw/<entry name>, copied back as they are.
 
-    An entry has at most one of flush, breaks, preflate and raw, and profile
-    only goes with flush or breaks.
+    An entry has at most one of flush/breaks, preflate, deflate and raw;
+    profile only goes with flush or breaks, events and residual only with
+    deflate.
 
     flush and breaks are GAPS: the first number is the offset from the start
     of the part, every next one the distance from the previous. An edit in the
@@ -316,6 +328,11 @@ BREAK_KEYS = {"flush": BREAK_FULL, "breaks": BREAK_BLOCK}
 PREFLATE_KEY = "preflate"
 RAW_KEY = "raw"
 PROFILE_KEY = "profile"
+DEFLATE_KEY = "deflate"
+EVENTS_KEY = "events"
+RESIDUAL_KEY = "residual"
+_DEFLATE_RE = re.compile(r"(zlib|ng)-[0-9]-[1-9]-(9|1[0-5])-[0-4]")
+_EVENTS_RE = re.compile(r"(0|[1-9][0-9]*)[BPSF]+(,[1-9][0-9]*[BPSF]+)*")
 _PROFILE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9#.+-]*")
 _FALLBACK_RE = re.compile(r"[a-z0-9][a-z0-9.+-]*/[0-9A-Za-z][0-9A-Za-z.+-]*")
 
@@ -345,7 +362,8 @@ def _field_values(e: Dict) -> Dict[str, str]:
 
 def _entry_from_values(name_raw: bytes, p: Dict, kind: int, offs,
                        preflate: Optional[bytes] = None, raw: bool = False,
-                       profile: Optional[str] = None) -> Dict:
+                       profile: Optional[str] = None, deflate: Optional[str] = None,
+                       events: str = "", residual: bool = False) -> Dict:
     """p: the decoded field values (DEFAULTS decoded once, plus the entry's own)."""
     flags = p["flags"]
     try:
@@ -364,7 +382,8 @@ def _entry_from_values(name_raw: bytes, p: Dict, kind: int, offs,
                "extra_cd": p["cextra"], "comment": p["comment"]},
         "policy": {"use_data_descriptor": p["dd"] > 0, "dd_has_signature": p["dd"] == 2,
                    "flush_offsets": tuple(offs), "break_kind": kind if offs else BREAK_NONE,
-                   "preflate": preflate, "raw": raw, "profile": profile},
+                   "preflate": preflate, "raw": raw, "profile": profile,
+                   "deflate": deflate, "events": events, "residual": residual},
     }
 
 
@@ -431,6 +450,19 @@ def write(tree_oid: str, doc_hash: str, profile: str, entries: List[Dict],
             if pol["flush_offsets"] or pol.get("preflate") is not None:
                 raise PointerError(f"raw entry {e['name']!r} also has breaks or preflate data")
             parts.append(f"{RAW_KEY}=1")
+        if pol.get("deflate"):
+            if (not _DEFLATE_RE.fullmatch(pol["deflate"]) or pol["flush_offsets"]
+                    or pol.get("preflate") is not None or pol.get("raw") or pol.get("profile")):
+                raise PointerError(f"bad deflate model for entry {e['name']!r}")
+            parts.append(f"{DEFLATE_KEY}={pol['deflate']}")
+            if pol.get("events"):
+                if not _EVENTS_RE.fullmatch(pol["events"]):
+                    raise PointerError(f"bad events for entry {e['name']!r}")
+                parts.append(f"{EVENTS_KEY}={pol['events']}")
+            if pol.get("residual"):
+                parts.append(f"{RESIDUAL_KEY}=1")
+        elif pol.get("events") or pol.get("residual"):
+            raise PointerError(f"events or residual without a deflate model for {e['name']!r}")
         lines.append("ENTRY " + " ".join(parts))
     return "\n".join(lines) + "\n"
 
@@ -509,6 +541,7 @@ def parse(text: str) -> Pointer:
                 raise PointerError(f"line {n}: ENTRY before DEFAULTS")
             name, *items = rest.split(" ")
             vals, kind, offs, seen, pre, raw, prof = dict(defaults), BREAK_NONE, (), set(), None, False, None
+            dfl, evs, resid = None, "", False
             for kv in items:
                 k, eq, v = kv.partition("=")
                 if not eq or k in seen:
@@ -531,13 +564,28 @@ def parse(text: str) -> Pointer:
                             or v == head.get("PROFILE")):
                         raise PointerError(f"line {n}: bad profile {v!r}")
                     prof = v
+                elif k == DEFLATE_KEY:
+                    if not _DEFLATE_RE.fullmatch(v):
+                        raise PointerError(f"line {n}: bad deflate model {v!r}")
+                    dfl = v
+                elif k == EVENTS_KEY:
+                    if not _EVENTS_RE.fullmatch(v):
+                        raise PointerError(f"line {n}: bad events {v!r}")
+                    evs = v
+                elif k == RESIDUAL_KEY:
+                    if v != "1":
+                        raise PointerError(f"line {n}: bad residual value {v!r}")
+                    resid = True
                 else:
                     unknown(f"ENTRY key {k!r}")
-            if sum((pre is not None, bool(offs), raw)) > 1:
-                raise PointerError(f"line {n}: more than one of flush/breaks, preflate, raw")
-            if prof is not None and (pre is not None or raw):
-                raise PointerError(f"line {n}: profile with preflate or raw")
-            entries.append(_entry_from_values(decode_name(name), vals, kind, offs, pre, raw, prof))
+            if sum((pre is not None, bool(offs), raw, dfl is not None)) > 1:
+                raise PointerError(f"line {n}: more than one of flush/breaks, preflate, deflate, raw")
+            if prof is not None and (pre is not None or raw or dfl is not None):
+                raise PointerError(f"line {n}: profile with preflate, deflate or raw")
+            if dfl is None and (evs or resid):
+                raise PointerError(f"line {n}: events or residual without deflate")
+            entries.append(_entry_from_values(decode_name(name), vals, kind, offs, pre, raw, prof,
+                                              dfl, evs, resid))
         else:
             unknown(f"line {key!r}")
     for key in ("TREE", "HASH", "PROFILE"):

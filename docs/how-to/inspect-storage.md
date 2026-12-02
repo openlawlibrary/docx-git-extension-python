@@ -20,10 +20,16 @@ Parts rebuilt from fallback corrections (small extra cost):
 git grep -c --cached ' preflate='
 ```
 
-Parts kept as their original compressed bytes (larger):
+Parts rebuilt from a deduced compressor model (no extra cost):
 
 ```bash
-git grep -c --cached ' raw=1'
+git grep -c --cached ' deflate='
+```
+
+Parts with a residual, the closest model plus a patch (larger when no model comes near):
+
+```bash
+git grep -c --cached ' residual=1'
 ```
 
 Documents stored whole, as plain git would (largest):
