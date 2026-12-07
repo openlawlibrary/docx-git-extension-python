@@ -1,6 +1,7 @@
 """
-refs/zippy/local (CLAUDE.md §8.13): post-commit keeps the parts trees of new
-commits there, never pushed; pre-push publishes only the trees of the commits
+refs/zippy/local and refs/zippy/staged (CLAUDE.md §8.13): clean records every
+new version in staged, post-commit keeps the parts trees of new commits in
+local, never pushed; pre-push publishes only the trees of the commits
 it pushes and drops them from local. So versions never pushed (other branches,
 amended or squashed commits) stay on this machine.
 """
@@ -9,6 +10,7 @@ from tests.framework import checks, tasks
 
 LOCAL = "refs/zippy/local"
 PARTS = "refs/zippy/parts"
+STAGED = "refs/zippy/staged"
 
 
 def holds(repo, ref: str, tree: str) -> bool:
@@ -85,16 +87,62 @@ def test_prune_keeps_what_the_reflog_names(pushed_repo):
     checks.check_verify(p, "main")
 
 
-def test_rebase_records_commits_post_commit_missed(pushed_repo):
-    """A commit made without hooks is not in refs/zippy/local; rebasing it
-    (post-rewrite) records it, so gc cannot prune its parts before a push."""
+def _staged_tree(repo, path):
+    ptr = repo.git("cat-file", "-p", f":{path}")
+    return [l.split()[1] for l in ptr.splitlines() if l.startswith("TREE ")][0]
+
+
+def in_staged(repo, path: str) -> bool:
+    """refs/zippy/staged holds the index's pointer for `path` (keyed by the
+    pointer's blob oid, pointing at its parts tree)."""
+    ptr = repo.git("rev-parse", f":{path}")
+    got = repo.run("rev-parse", "-q", "--verify", f"{STAGED}:{ptr[:2]}/{ptr[2:4]}/{ptr}", check=False)
+    return got.returncode == 0 and got.stdout.strip() == _staged_tree(repo, path)
+
+
+def test_clean_protects_versions_before_any_commit(pushed_repo):
+    """Clean records a version in refs/zippy/staged as soon as it is staged; a
+    commit made without hooks stays protected and verifies; the push
+    publishes it, and the next commit with hooks empties the staged ref."""
     p = pushed_repo.publisher
     tasks.edit_document(p, "a.docx")
+    t = _staged_tree(p, "a.docx")
+    assert in_staged(p, "a.docx") and not holds(p, LOCAL, t)
     p.run("-c", "core.hooksPath=/nonexistent", "commit", "-q", "-m", "no hooks")
-    t = checks.trees_at(p, "HEAD")["a.docx"]
-    assert not holds(p, LOCAL, t)
-    p.run("rebase", "-q", "--force-rebase", "HEAD~1")
-    assert holds(p, LOCAL, t)
+    checks.check_verify(p)
     tasks.push(p)
-    assert holds(p, PARTS, t) and p.rev_parse(LOCAL) is None
-    checks.check_fresh_clone(pushed_repo)
+    assert holds(p, PARTS, t)
+    tasks.edit_document(p, "a.docx", "with hooks")
+    assert p.rev_parse(STAGED) is None, "everything committed: nothing left staged"
+
+
+def test_stashed_version_survives_gc(pushed_repo):
+    """A version only a stash names (the working file is reset) stays in
+    refs/zippy/staged across commits, survives gc, and `git stash pop` brings
+    it back."""
+    p = pushed_repo.publisher
+    tasks.edit_document(p, "a.docx")
+    edited = p.read("a.docx")
+    t = _staged_tree(p, "a.docx")
+    tasks.stash(p)
+    p.write("notes.txt", b"another commit while the stash waits\n")
+    p.run("add", "notes.txt")
+    tasks.commit(p, "unrelated")                     # post-commit tidies staged
+    assert t in p.git("ls-tree", "-r", "-d", STAGED)
+    p.run("gc", "-q", "--prune=now")
+    tasks.stash_pop(p)
+    assert p.read("a.docx") == edited
+
+
+def test_replaced_staged_version_is_dropped_at_commit(pushed_repo):
+    """Two versions staged in a row, then a commit: the first (nothing names it
+    any more) leaves refs/zippy/staged, the second is in refs/zippy/local."""
+    p = pushed_repo.publisher
+    tasks.edit_document(p, "a.docx")
+    first = _staged_tree(p, "a.docx")
+    tasks.edit_document(p, "a.docx")
+    second = _staged_tree(p, "a.docx")
+    staged = p.git("ls-tree", "-r", "-d", STAGED)
+    assert first in staged and second in staged
+    tasks.commit(p, "second version")
+    assert p.rev_parse(STAGED) is None and holds(p, LOCAL, second) and not holds(p, LOCAL, first)

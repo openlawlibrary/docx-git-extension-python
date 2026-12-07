@@ -21,9 +21,10 @@ The container only grows. Two containers merge by taking the union of their entr
 
 ## How it stays in step with branches
 
-zippygit's hooks do the bookkeeping:
+zippygit's filter and hooks do the bookkeeping:
 
-- **post-commit** (and **post-rewrite**, after an amend or rebase) records the trees of the documents a commit changed in a second ref, `refs/zippy/local`. That ref is never pushed or fetched: it only keeps the trees from git's garbage collection until they are published.
+- **clean** records every new version, as soon as you stage it, in `refs/zippy/staged`. Until a commit names it, that ref is the only thing keeping it from git's garbage collection, which matters for a version kept only in a stash.
+- **post-commit** records the trees of the documents a commit changed in a second ref, `refs/zippy/local`, and removes from `refs/zippy/staged` whatever is now committed or no longer staged or stashed. Neither ref is pushed or fetched: they only keep the trees from git's garbage collection until they are published.
 - **pre-push** checks that every pointer being pushed has its tree, adds the trees of the commits being pushed (and only those) to the container, then pushes the container *before* the branch. Afterwards it drops the published trees from `refs/zippy/local`. If someone else pushed a container in the meantime, it fetches theirs, merges, and retries. If the container can't be pushed, the branch push stops too, so a remote never has pointers it can't resolve.
 - **fetch** stores each remote's container at `refs/zippy-remotes/<remote>/parts`, and checkout fetches it on demand when a tree is missing.
 
@@ -31,11 +32,13 @@ This ordering is the reason not to use `git push --no-verify` with documents: it
 
 ## Unpushed versions stay on your machine
 
-Only the parts of commits you push reach the remote. Versions on branches you never push, commits you amended, and work-in-progress you squashed stay in `refs/zippy/local`.
+Only the parts of commits you push reach the remote. Versions on branches you never push, commits you amended, and work-in-progress you squashed stay in `refs/zippy/local`. Versions you staged or stashed but haven't committed stay in `refs/zippy/staged`.
 
 `refs/zippy/local` is a set, not a history: one commit with no parent, replaced whenever a tree is added or removed. Branches play no part in it. You can commit on one branch, switch, commit on another, and push either one first; each push publishes only its own commits' trees. Because it is never merged, it can't conflict. Updates use compare-and-swap, so two git commands running at once can't lose each other's trees.
 
 A tree leaves `refs/zippy/local` when it is published, or when `git zippy prune` finds that no branch, tag or reflog entry names a commit that uses it any more. So a deleted branch's documents can still be recovered with `git reflog` until git expires the reflog entry.
+
+A version leaves `refs/zippy/staged` at the next commit, once it is committed or once neither the staging area nor a stash holds it any more, for example a version you staged and then replaced by staging the document again.
 
 ## Why the push isn't "sparse"
 

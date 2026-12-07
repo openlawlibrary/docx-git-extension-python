@@ -40,7 +40,7 @@ Like git-lfs: install once per machine, and every repository sets itself up.
    - `-text`: no line-ending conversion of pointers (`core.autocrlf` on Windows).
    - `zippy-lfs=…`: which part types go to Git LFS (see below).
 
-That is all: the first time the filter runs in a repository - `git add`, or the checkout of a plain `git clone` - it installs the post-commit, post-rewrite and pre-push hooks and the container fetch refspec there (`zippy_setup.py`). The hooks run `git-zippy hook <name>` through the launcher's absolute path, so they name no interpreter; a new Python only needs `git zippy install` again. A hook git-lfs wrote is replaced (ours runs git-lfs's after it); any other existing hook is left alone, with a message saying what to add to it.
+That is all: the first time the filter runs in a repository - `git add`, or the checkout of a plain `git clone` - it installs the post-commit and pre-push hooks and the container fetch refspec there (`zippy_setup.py`). The hooks run `git-zippy hook <name>` through the launcher's absolute path, so they name no interpreter; a new Python only needs `git zippy install` again. A hook git-lfs wrote is replaced (ours runs git-lfs's after it); any other existing hook is left alone, with a message saying what to add to it.
 
 Other commands: `git zippy track` without patterns lists what is tracked (and flags lines missing `merge=binary` or `-text`; so does `git zippy env`), `git zippy untrack PATTERN`, `git zippy env` (what is configured, found and missing), `git zippy verify [REV]` (every pointer has its parts tree), `git zippy checkout [PATH...]` (replace files that still hold pointer text with their documents), `git zippy sync [REMOTE]` (publish the parts of commits pushed without hooks, merge and push the parts container), `git zippy prune` (drop from `refs/zippy/local` the versions nothing names any more), `git zippy uninstall [--local]`, `git zippy version`.
 
@@ -62,7 +62,8 @@ refs/zippy/parts -> commit -> tree
 ```
 
 - A parts tree sits at `<first 2 hex>/<next 2 hex>/<its oid>`: always two levels (65,536 buckets), so its path depends only on its oid and every clone agrees on it.
-- **post-commit** (and **post-rewrite**, after amend and rebase) adds the trees of the documents the commit changed to `refs/zippy/local`: never pushed, a set rather than a history, it keeps them from gc until they are published. So versions never pushed stay on this machine.
+- **clean** records every new version in `refs/zippy/staged` as soon as it is staged, so a version only a stash holds survives gc.
+- **post-commit** adds the trees of the documents the commit changed to `refs/zippy/local` (never pushed, a set rather than a history, it keeps them from gc until they are published; so versions never pushed stay on this machine) and drops from `refs/zippy/staged` what is committed or no longer staged or stashed.
 - **pre-push** checks that every pointer in the pushed commits has its tree, adds those trees (only those) to the container, pushes the container and only then lets the branch go. Only if the remote container moved (the push is rejected) does it fetch and merge it (a union of the two; it cannot conflict) and push again. If the container cannot be pushed, the branch is not pushed either. Then it drops the published trees from `refs/zippy/local`. `git push --no-verify` skips this, so do not use it for documents (`git zippy sync` repairs it).
 - **fetch** stores the remote container at `refs/zippy-remotes/origin/parts`, beside the local one.
 - `git zippy verify` checks that every pointer at `HEAD` has its tree; `git zippy sync` merges and pushes by hand.

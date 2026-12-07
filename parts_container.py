@@ -25,14 +25,23 @@ Each parts tree sits at <first 2 hex>/<next 2 hex>/<its full oid>.
 
 LIFECYCLE
 
+  clean         records every parts tree it writes in refs/zippy/staged,
+                once per git command: a version is kept from gc from the
+                moment it exists - staged, stashed, or committed without
+                hooks. Keyed by the pointer's blob oid: ab/cd/<pointer oid>
+                -> the parts tree.
   post-commit   adds the parts trees of the pointers the commit added or
-  post-rewrite  changed to refs/zippy/local (also after amend and rebase).
-                That ref is never pushed or fetched: versions of branches
-                never pushed, amended and squashed commits stay on this
-                machine. It is a set, not a history: one parentless commit,
-                replaced on every change. It keeps the trees from gc until
-                they are published or no ref or reflog names their commits
-                any more (`git zippy prune`).
+                changed to refs/zippy/local, then rebuilds refs/zippy/staged
+                with only what is still uncommitted: entries whose tree is
+                not in local or published, and whose pointer the index or a
+                stash still holds (no history walk: the index's blob oids
+                and the stash commits).
+                Neither ref is pushed or fetched: versions of branches never
+                pushed, amended and squashed commits stay on this machine.
+                Each is a set, not a history: one parentless commit, replaced
+                on every change. Local keeps trees until they are published
+                or no ref or reflog names their commits (`git zippy prune`).
+                Amend and rebase reuse pointers clean already recorded.
   pre-push      before a branch goes out: adds the parts trees of the pushed
                 commits (and only those) to refs/zippy/parts, then pushes the
                 container. Only when that push is rejected (the remote
@@ -55,7 +64,8 @@ COMMANDS (through git zippy, see zippy_cli.py)
                                   remote (a push with --no-verify), merge
                                   with and push to the remote
     git zippy prune               drop from refs/zippy/local the trees no
-                                  branch, tag or reflog entry names any more
+                                  branch, tag, stash or reflog entry names
+                                  any more
 """
 
 from __future__ import annotations
@@ -74,6 +84,7 @@ from utils.utils import repo_from_cwd
 
 REF = "refs/zippy/parts"
 LOCAL = "refs/zippy/local"            # committed here, not published yet: never pushed
+STAGED = "refs/zippy/staged"          # cleaned here, not committed yet: never pushed
 ZERO_OID = "0" * 40
 TRACKING = "refs/zippy-remotes/{remote}/parts"
 SYNC_ENV = "ZIPPY_PARTS_SYNC"         # set while the container itself is being pushed
@@ -227,6 +238,108 @@ def update_local(repo, add: Iterable[str] = (), keep=None, message: str = "zippy
     raise RuntimeError(f"could not update {LOCAL}: it kept changing")
 
 
+def _staged_entries(repo) -> Dict[str, str]:
+    """refs/zippy/staged as {pointer blob oid: parts tree oid}."""
+    c = _commit_at(repo, STAGED)
+    if c is None:
+        return {}
+    return {leaf.name: str(leaf.id) for ab in c.tree for cd in repo[ab.id] for leaf in repo[cd.id]}
+
+
+def _staged_tree(repo, entries: Dict[str, str], base: Optional[pygit2.Tree] = None):
+    """A container tree holding `entries` (pointer oid -> parts tree) on top of `base`."""
+    groups: Dict[str, Dict[str, Dict[str, str]]] = {}
+    for ptr, tree in entries.items():
+        groups.setdefault(ptr[:2], {}).setdefault(ptr[2:4], {})[ptr] = tree
+
+    def sub(t, name):
+        return repo[t[name].id] if t is not None and name in t else None
+
+    root = repo.TreeBuilder(base) if base is not None else repo.TreeBuilder()
+    for ab, cds in groups.items():
+        ab_tree = sub(base, ab)
+        ab_b = repo.TreeBuilder(ab_tree) if ab_tree is not None else repo.TreeBuilder()
+        for cd, items in cds.items():
+            cd_tree = sub(ab_tree, cd)
+            cd_b = repo.TreeBuilder(cd_tree) if cd_tree is not None else repo.TreeBuilder()
+            for ptr, tree in items.items():
+                cd_b.insert(ptr, pygit2.Oid(hex=tree), pygit2.GIT_FILEMODE_TREE)
+            ab_b.insert(cd, cd_b.write(), pygit2.GIT_FILEMODE_TREE)
+        root.insert(ab, ab_b.write(), pygit2.GIT_FILEMODE_TREE)
+    return root.write()
+
+
+def record_staged(repo, pairs: Iterable[Tuple[str, str]]) -> int:
+    """
+    Add (pointer blob oid, parts tree oid) pairs clean just wrote to
+    refs/zippy/staged. Only the buckets they go in are rewritten, so the cost
+    does not grow with the set. Compare-and-swap, retried. Returns how many
+    were added.
+    """
+    pairs = dict(pairs)
+    for _ in range(PUSH_ATTEMPTS * 2):
+        cur = _commit_at(repo, STAGED)
+        base = cur.tree if cur is not None else None
+        new = {p: t for p, t in pairs.items() if t in repo and not contains(base, p)}
+        if not new:
+            return 0
+        sig = _signature(repo)
+        commit = repo.create_commit(None, sig, sig, "zippy staged: clean\n",
+                                    _staged_tree(repo, new, base), [])
+        if _cas(repo, STAGED, str(commit), str(cur.id) if cur is not None else None):
+            return len(new)
+    raise RuntimeError(f"could not update {STAGED}: it kept changing")
+
+
+def _uncommitted_pointers(repo) -> set:
+    """Blob oids of the pointers the index (every stage) and the stashes hold
+    beyond HEAD: what an uncommitted version can still be found by."""
+    found = set()
+    repo.index.read()
+    for entry in repo.index:
+        found.add(str(entry.id))
+    try:
+        stash = repo.references["refs/stash"]
+        commits = [repo[e.oid_new] for e in stash.log()]
+    except (KeyError, ValueError, pygit2.GitError):
+        commits = []
+    for w in commits:                      # stash: W (worktree), parents HEAD, I (index), U
+        for c in [w] + list(w.parents[1:]):
+            for delta in repo.diff(w.parents[0].tree, c.tree).deltas:
+                found.add(str(delta.new_file.id))
+    return found
+
+
+def tidy_staged(repo) -> int:
+    """Rebuild refs/zippy/staged with the entries still uncommitted: tree not
+    in local or published, pointer still in the index or a stash. After a
+    plain commit nothing is left, and the index is not even read. Returns how
+    many entries remain."""
+    for _ in range(PUSH_ATTEMPTS * 2):
+        cur = _commit_at(repo, STAGED)
+        if cur is None:
+            return 0
+        entries = _staged_entries(repo)
+        local = _commit_at(repo, LOCAL)
+        keep = {p: t for p, t in entries.items()
+                if not (local is not None and contains(local.tree, t)) and not published(repo, t)}
+        if keep:
+            held = _uncommitted_pointers(repo)
+            keep = {p: t for p, t in keep.items() if p in held}
+        if keep == entries:
+            return len(keep)
+        if not keep:
+            if _cas(repo, STAGED, None, str(cur.id)):
+                return 0
+            continue
+        sig = _signature(repo)
+        commit = repo.create_commit(None, sig, sig, "zippy staged: after commit\n",
+                                    _staged_tree(repo, keep), [])
+        if _cas(repo, STAGED, str(commit), str(cur.id)):
+            return len(keep)
+    raise RuntimeError(f"could not update {STAGED}: it kept changing")
+
+
 def _tracking_commits(repo) -> List[pygit2.Commit]:
     """Remote containers fetched into refs/zippy-remotes/*/parts, origin first."""
     refs = sorted((r for r in repo.references
@@ -355,20 +468,7 @@ def post_commit() -> None:
     repo = repo_from_cwd()
     commit = repo.head.peel(pygit2.Commit)
     keep_commits(repo, [commit], f"zippy local: after commit {commit.id}")
-
-
-def post_rewrite(lines: Iterable[str]) -> None:
-    """After amend and rebase: `<old> <new> [extra]` per rewritten commit. A
-    rebase does not always run post-commit, so record the new commits here."""
-    repo = repo_from_cwd()
-    new = []
-    for line in lines:
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] in repo:
-            obj = repo[parts[1]]
-            if obj.type == pygit2.GIT_OBJECT_COMMIT:
-                new.append(obj)
-    keep_commits(repo, new, f"zippy local: after rewrite of {len(new)} commit(s)")
+    tidy_staged(repo)
 
 
 def _git(*args, env=None, check=True) -> subprocess.CompletedProcess:
@@ -580,6 +680,10 @@ def verify(repo, rev: str = "HEAD") -> int:
     tree = commit.tree
     containers = [c.tree for c in [_commit_at(repo, REF)] + _tracking_commits(repo) if c is not None]
     local = _commit_at(repo, LOCAL)
+    staged = set(_staged_entries(repo).values())       # committed without hooks, say
+
+    def kept_here(t):
+        return (local is not None and contains(local.tree, t)) or t in staged
     pushed = any(t == commit.id or repo.descendant_of(t, commit.id) for t in _remote_tips(repo))
     bad = 0
     total = 0
@@ -592,9 +696,9 @@ def verify(repo, rev: str = "HEAD") -> int:
             bad += 1
         elif any(contains(c, t) for c in containers):
             continue
-        elif local is not None and contains(local.tree, t) and not pushed:
+        elif kept_here(t) and not pushed:
             unpublished += 1
-        elif local is not None and contains(local.tree, t):
+        elif kept_here(t):
             print(f"NOT PUBLISHED  {path}  {t}")
             not_published += 1
             bad += 1

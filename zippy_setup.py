@@ -7,10 +7,10 @@ zippy_setup.py - per-repository setup, done once, automatically.
 up here the first time the clean or smudge filter runs in it - so a plain
 `git clone` is enough, with no extra step per clone:
 
-  * hooks: post-commit and post-rewrite (keep the parts trees of new commits
-    in refs/zippy/local) and pre-push (publishes the pushed commits' trees in
-    the container and pushes it before the branch); post-commit and pre-push
-    are followed by git-lfs's own hook so LFS keeps working;
+  * hooks: post-commit (keeps the commit's parts trees in refs/zippy/local
+    and tidies refs/zippy/staged) and pre-push (publishes the pushed commits'
+    trees in the container and pushes it before the branch); both are
+    followed by git-lfs's own hook so LFS keeps working;
   * fetch refspec per remote: +refs/zippy/parts:refs/zippy-remotes/<remote>/parts;
   * zippy.setup = <SETUP_VERSION> in the repository config, so the work is
     done once - and redone, hooks included, when SETUP_VERSION changes. Bump
@@ -37,11 +37,14 @@ from typing import Dict, Optional
 
 import parts_container
 
-SETUP_VERSION = "3"     # 2: hooks call the launcher; 3: post-rewrite, refs/zippy/local
+SETUP_VERSION = "2"     # 2: hooks call the launcher instead of python + zippy_cli.py
 MARKER = "# git-zippy hook"
 EXT_DIR = Path(__file__).resolve().parent
 LAUNCHER = EXT_DIR / "git-zippy"
-HOOK_NAMES = ("post-commit", "post-rewrite", "pre-push")
+HOOK_NAMES = ("post-commit", "pre-push")
+# Ours are removed on the next setup: written only by development builds (a
+# repository set up by them has zippy.setup = 3 or 4, so it is set up again).
+RETIRED_HOOKS = ("post-rewrite", "pre-auto-gc")
 REFSPEC = "+{ref}:refs/zippy-remotes/{remote}/parts"
 
 
@@ -56,7 +59,7 @@ def _q(s) -> str:
 def hook_command(name: str) -> str:
     # `sh <launcher>`, not the launcher alone: copying the extension (e.g. from
     # a Windows drive into WSL) can drop the executable bit.
-    return f"sh {_q(LAUNCHER)} hook {name}" + (' "$@"' if name in ("pre-push", "post-rewrite") else "")
+    return f"sh {_q(LAUNCHER)} hook {name}" + (' "$@"' if name == "pre-push" else "")
 
 
 def hook_text(name: str) -> str:
@@ -65,10 +68,6 @@ def hook_text(name: str) -> str:
         return (f"#!/bin/sh\n{MARKER} (post-commit): git zippy, then git-lfs\n"
                 f"{run}\n"
                 f"command -v git-lfs >/dev/null 2>&1 && git lfs post-commit \"$@\"\n"
-                f"exit 0\n")
-    if name == "post-rewrite":                    # git-lfs has none; stdin: <old> <new> per commit
-        return (f"#!/bin/sh\n{MARKER} (post-rewrite): git zippy\n"
-                f"{run} \"$@\"\n"
                 f"exit 0\n")
     # pre-push: both need the same refs on stdin; a failure in either stops the push
     return (f"#!/bin/sh\n{MARKER} (pre-push): git zippy, then git-lfs\n"
@@ -114,6 +113,10 @@ def install_hooks(repo_dir, force: bool = False) -> Dict[str, str]:
         return {n: "skipped: core.hooksPath is set; add the git zippy hooks there by hand"
                 for n in HOOK_NAMES}
     hdir.mkdir(parents=True, exist_ok=True)
+    for name in RETIRED_HOOKS:
+        if classify_hook(hdir / name) == "zippy":
+            (hdir / name).unlink()
+            result[name] = "removed (no longer used)"
     for name in HOOK_NAMES:
         path = hdir / name
         kind = classify_hook(path)
@@ -162,8 +165,10 @@ def ensure_repo(repo_dir) -> None:
 def remove_repo(repo_dir) -> Dict[str, str]:
     result = {}
     hdir = hooks_dir(repo_dir)
-    for name in HOOK_NAMES:
+    for name in HOOK_NAMES + RETIRED_HOOKS:
         path = hdir / name if hdir else None
+        if name in RETIRED_HOOKS and (path is None or not path.exists()):
+            continue
         if path is not None and classify_hook(path) == "zippy":
             path.unlink()
             result[name] = "removed"

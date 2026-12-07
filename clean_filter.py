@@ -860,7 +860,30 @@ def clean_bytes(repo, path: str, docx_bytes: bytes) -> bytes:
     # leave git holding half a pointer.
     tree_oid, pointer = store_document(repo, docx_bytes, docx_hash, lfs_extensions, path)
     logging.info(f"Wrote pointer for {rel_path}: tree={tree_oid} hash={docx_hash}")
-    return pointer.encode("utf-8")
+    data = pointer.encode("utf-8")
+    NEW_TREES.append((str(pygit2.hash(data)), str(tree_oid)))
+    return data
+
+
+# (pointer blob oid, parts tree oid) written by this process, not recorded yet.
+# Nothing else keeps a staged or stashed version from gc (TREE is only text in
+# the pointer), so they go to refs/zippy/staged once per git command: by main()
+# below, and by the long-running filter when git closes it.
+NEW_TREES: List[Tuple[str, str]] = []
+
+
+def record_new_trees(repo) -> None:
+    """Add NEW_TREES to refs/zippy/staged. A failure costs only the protection
+    (post-commit records committed trees in refs/zippy/local), never the clean."""
+    if not NEW_TREES:
+        return
+    trees = list(NEW_TREES)
+    NEW_TREES.clear()
+    try:
+        import parts_container
+        parts_container.record_staged(repo, trees)
+    except Exception as e:
+        logging.warning(f"could not record {len(trees)} parts tree(s) in refs/zippy/staged: {e}")
 
 
 def main():
@@ -880,6 +903,7 @@ def main():
     except CleanRefused as e:
         sys.stderr.write(f"clean_filter.py: {e}\n")
         sys.exit(1)
+    record_new_trees(repo)
     sys.stdout.buffer.write(pointer)
 
 if __name__ == "__main__":

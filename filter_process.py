@@ -372,6 +372,7 @@ class Filter:
             if self.pool is not None:
                 self.pool.shutdown(cancel_futures=True)
             self.results.close()
+            clean_filter.record_new_trees(self.repo)     # once per git command
 
     def clean(self, path: str, data: bytes) -> None:
         try:
