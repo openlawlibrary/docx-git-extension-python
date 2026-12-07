@@ -31,17 +31,6 @@ def test_local_path_clone_verifies(pushed_repo):
     checks.check_verify(local, "origin/main")
 
 
-@pytest.mark.xfail(strict=True, reason="the pointer notice says \"run 'git zippy install', then "
-                                       "'git checkout -- .'\", but that checkout re-cleans the "
-                                       "pointer text on disk and clean refuses it")
-def test_pointer_notice_instructions_work(pushed_repo):
-    from tests.integration.test_collaboration import clone_without_zippy
-    late = clone_without_zippy(pushed_repo, "late")
-    late.run("zippy", "install")
-    late.run("checkout", "--", ".")
-    checks.check_worktree(late)
-
-
 @pytest.mark.xfail(strict=True, reason="CLAUDE.md §4: a git server with default config walks "
                                        "sparsely and sends every unchanged part of the edited "
                                        "document again; the client cannot change that (set "

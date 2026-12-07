@@ -54,3 +54,15 @@ def test_global_install_sets_up_zippy_repository(scenario):
     checks.check_hooks_installed(repo)
     assert any("refs/zippy/" in s for s in repo.git("config", "--get-all",
                                                      "remote.origin.fetch").splitlines())
+
+
+def test_install_with_a_missing_python(scenario):
+    """`--python` naming no executable: a one-line error, no traceback, and the
+    global configuration is not touched."""
+    repo = _plain_clone(scenario, "plain")
+    before = repo.git("config", "--global", "--list")
+    proc = repo.run("zippy", "install", "--python", str(scenario.root / "no-such-python"),
+                    check=False)
+    assert proc.returncode == 1, proc.stderr
+    assert "Traceback" not in proc.stderr and "is not an executable file" in proc.stderr, proc.stderr
+    assert repo.git("config", "--global", "--list") == before

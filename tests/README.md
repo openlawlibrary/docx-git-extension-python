@@ -55,10 +55,12 @@ tests/
                            zippy (conftest also fails the run if it changes the extension's
                            own checkout or the repository pytest was started in)
     test_known_gaps.py     strict xfails for known problems (CLAUDE.md §4 fetch size, §8.10,
-                           §8.13, §8.15)
+                           §8.13)
   perf/
     bench_filter.py        not a test: single-file vs long-running filter timings
                            (python tests/perf/bench_filter.py --corpus DIR)
+    bench_container.py     not a test: container storage under gc --auto, push size per
+                           pack setting (writes refs/zippy/parts directly)
   scenarios/
     test_random_operations.py   layer 3: random user actions, checked against the invariants
 ```

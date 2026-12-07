@@ -22,7 +22,7 @@ Clean must produce the same pointer for the same document everywhere. A machine 
 
 ## Clone before install needs a manual step
 
-A repository cloned before zippygit was installed contains pointers instead of documents. The instruction inside each pointer (`git checkout -- .`) doesn't work by itself; see [How to get documents out of a clone made before installing](../how-to/recover-clone-before-install.md).
+A repository cloned before zippygit was installed contains pointers instead of documents. Each pointer says how to get the documents back; see [How to get documents out of a clone made before installing](../how-to/recover-clone-before-install.md).
 
 ## Large parts stay in git
 

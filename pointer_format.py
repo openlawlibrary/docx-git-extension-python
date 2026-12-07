@@ -8,7 +8,7 @@ a new version as a small delta against the old one.
 
 EXAMPLE
 
-    ZIPPY-POINTER placeholder - this repository stores documents unpacked; ...
+    ZIPPY-POINTER git-zippy document; run 'git zippy install', then 'git zippy checkout'
     VERSION 1.0
     TREE 4b825dc642cb6eb9a060e54bf8d69288fbee4904
     HASH 0608f403f1af4053b2769afb4f244948fef547dcf5c96221a01820412d797c91
@@ -162,9 +162,13 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 POINTER_MAGIC = "ZIPPY-POINTER"
-POINTER_NOTICE = ("placeholder - this repository stores documents unpacked with "
-                  "git-zippy; run 'git zippy install', then 'git checkout -- .' "
-                  "to get the real file")
+# What someone sees who opens a pointer without zippy (a clone made before
+# installing it, the GitHub web view). `git zippy checkout` replaces only the
+# files that are exactly the index's pointer; `git zippy install` lists them.
+# Pointers already committed keep their old notice (clean's fast path reuses
+# them); readers check only the POINTER_MAGIC prefix of this line.
+POINTER_NOTICE = ("git-zippy document; run 'git zippy install', "
+                  "then 'git zippy checkout'")
 
 VERSION = (1, 0)                 # what this code writes and the newest it fully understands
 FALLBACK_PROFILE = "fallback"    # PROFILE value when no known profile reproduces the document

@@ -117,7 +117,7 @@ git show :notes.docx
 ```
 
 ```
-ZIPPY-POINTER placeholder - this repository stores documents unpacked with git-zippy; ...
+ZIPPY-POINTER git-zippy document; run 'git zippy install', then 'git zippy checkout'
 VERSION 1.0
 TREE 56a8cc1ef50b0f0fcb6dd982724008a2b1d8cc8c
 HASH 0af049211ce081aa7d8dada04bd3155dd73c1d9220854d27e6369c23cf65fc0f
@@ -211,7 +211,6 @@ git clone file://$HOME/zippy-tutorial/origin.git colleague
 [zippy] set up this repository (hooks, container fetch)
 [zippy]   refspecs: 1 added
 [zippy] parts tree 89af5922974d fetched with the origin container
-[zippy smudge] notes.docx: profile=python-docx
 ```
 
 During the checkout, zippygit fetched the unpacked document and rebuilt `notes.docx`. Check that it is the same file, byte for byte:

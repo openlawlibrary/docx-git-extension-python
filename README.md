@@ -42,7 +42,7 @@ Like git-lfs: install once per machine, and every repository sets itself up.
 
 That is all: the first time the filter runs in a repository - `git add`, or the checkout of a plain `git clone` - it installs the post-commit and pre-push hooks and the container fetch refspec there (`zippy_setup.py`). The hooks run `git-zippy hook <name>` through the launcher's absolute path, so they name no interpreter; a new Python only needs `git zippy install` again. A hook git-lfs wrote is replaced (ours runs git-lfs's after it); any other existing hook is left alone, with a message saying what to add to it.
 
-Other commands: `git zippy track` without patterns lists what is tracked (and flags lines missing `merge=binary` or `-text`; so does `git zippy env`), `git zippy untrack PATTERN`, `git zippy env` (what is configured, found and missing), `git zippy verify [REV]` (every pointer has its parts tree), `git zippy sync [REMOTE]` (merge and push the parts container by hand), `git zippy uninstall [--local]`, `git zippy version`.
+Other commands: `git zippy track` without patterns lists what is tracked (and flags lines missing `merge=binary` or `-text`; so does `git zippy env`), `git zippy untrack PATTERN`, `git zippy env` (what is configured, found and missing), `git zippy verify [REV]` (every pointer has its parts tree), `git zippy checkout [PATH...]` (replace files that still hold pointer text with their documents), `git zippy sync [REMOTE]` (merge and push the parts container by hand), `git zippy uninstall [--local]`, `git zippy version`.
 
 ## Structure
 - `git-zippy` (launcher) and `zippy_cli.py`: the `git zippy` commands
@@ -72,7 +72,7 @@ refs/zippy/parts -> commit -> tree
 Git stores a short text pointer in place of each document; the parts live in a separate git tree. Format 1.0:
 
 ```
-ZIPPY-POINTER placeholder - this repository stores documents unpacked with git-zippy; ...
+ZIPPY-POINTER git-zippy document; run 'git zippy install', then 'git zippy checkout'
 VERSION 1.0
 TREE be10c2f9ce2dfb27c12dd4b063685180d95e04eb
 HASH da7da6feb0040ed37ce506aa4e8af859fedb97de87a5212b615bd97bdc6df544

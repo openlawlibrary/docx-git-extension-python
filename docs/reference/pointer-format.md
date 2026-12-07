@@ -5,7 +5,7 @@ For each tracked document, git stores a pointer: a UTF-8 text file with one fact
 ## Example
 
 ```
-ZIPPY-POINTER placeholder - this repository stores documents unpacked with git-zippy; run 'git zippy install', then 'git checkout -- .' to get the real file
+ZIPPY-POINTER git-zippy document; run 'git zippy install', then 'git zippy checkout'
 VERSION 1.0
 TREE be10c2f9ce2dfb27c12dd4b063685180d95e04eb
 HASH da7da6feb0040ed37ce506aa4e8af859fedb97de87a5212b615bd97bdc6df544

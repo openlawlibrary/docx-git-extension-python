@@ -36,6 +36,8 @@ Writes these keys (see [Configuration](configuration.md#git-configuration)): `fi
 
 Run inside a repository, it also sets that repository up immediately (hooks and fetch refspecs) and prints what it did. Otherwise each repository sets itself up on the first filter run.
 
+In a repository that uses zippygit, it also lists the files that still hold pointer text instead of a document (a clone made before zippygit was installed) and suggests [`git zippy checkout`](#checkout).
+
 Prints a note when the fallback helper or `git-lfs` is not found.
 
 ## uninstall
@@ -79,6 +81,18 @@ git zippy untrack PATTERN...
 ```
 
 Removes the `filter=zippy` line for each pattern from `.gitattributes`. Committed documents are not changed. Exits with status 2 without a pattern.
+
+## checkout
+
+```
+git zippy checkout [PATH...]
+```
+
+Replaces files that still hold pointer text with the documents they describe, like `git lfs checkout`. Use it in a clone made before zippygit was installed.
+
+It picks the files that `.gitattributes` gives `filter=zippy` and whose content is exactly the pointer in the index, deletes them and checks them out again, so the smudge filter rebuilds each one. Files you changed, including a pointer edited by hand, and your staged changes are left alone. Without paths it checks the whole repository; paths are relative to the current folder, as in git.
+
+Prints `restored N of M document(s)`, or `no pointer files to restore`. Exit status 1 if a document could not be rebuilt (git prints why) or the zippy filter is not configured.
 
 ## env
 

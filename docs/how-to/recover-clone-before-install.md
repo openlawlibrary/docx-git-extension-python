@@ -2,22 +2,19 @@
 
 This guide is for a repository you cloned on a machine where zippygit wasn't installed yet. Its documents contain short text files that start with `ZIPPY-POINTER` instead of document contents.
 
-1. [Install zippygit](install.md) on the machine.
-
-2. Delete the pointer files and check them out again. For one document:
+1. [Install zippygit](install.md) on the machine. Run the install inside the repository: it then lists the files that still hold pointers.
 
    ```bash
-   rm -f notes.docx && git checkout -- notes.docx
+   git zippy install
    ```
 
-   For every tracked document in the repository:
+2. Replace the pointers with the documents:
 
    ```bash
-   git ls-files -z -- '*.docx' | xargs -0 rm -f
-   git checkout -- .
+   git zippy checkout
    ```
 
-   Use your own tracked patterns in place of `'*.docx'` (`git zippy track` lists them).
+   Only files whose content is exactly the committed pointer are replaced. Your other changes, staged or not, are kept. To restore some documents only, name them: `git zippy checkout notes.docx`.
 
 3. Check that nothing shows as modified:
 
@@ -25,4 +22,4 @@ This guide is for a repository you cloned on a machine where zippygit wasn't ins
    git status --short
    ```
 
-> **Note:** The text inside each pointer suggests running `git checkout -- .` straight after installing. That fails with `clean filter 'zippy' failed`, because git first tries to store the pointer text as a document. Delete the files first, as above.
+> **Note:** Pointers committed with an older zippygit say to run `git checkout -- .`. That fails with `clean filter 'zippy' failed`, because git first tries to store the pointer text as a document. Use `git zippy checkout`.

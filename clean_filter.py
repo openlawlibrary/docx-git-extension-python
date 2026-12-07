@@ -842,8 +842,9 @@ def clean_bytes(repo, path: str, docx_bytes: bytes) -> bytes:
         raise CleanRefused(
             f"{path} contains pointer text, not a document."
             f"  A checkout wrote the pointer to disk, which means the smudge filter"
-            f"  did not run.\nRestore the file with:\n"
-            f"      rm -f {path} && git checkout -- {path}")
+            f"  did not run.\nRestore the files that still hold pointers with:\n"
+            f"      git zippy checkout\n"
+            f"or this one alone: rm -f {path} && git checkout -- {path}")
 
     # Which parts go to LFS is a property of the document's path, set in
     # .gitattributes (zippy-lfs=jpg,jpeg,png). Unset means none.

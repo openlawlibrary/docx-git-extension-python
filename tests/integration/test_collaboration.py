@@ -3,6 +3,9 @@ Layer 2: several users, one origin. Pushes race, branches diverge, and
 whatever reaches the origin must check out for everyone.
 """
 
+import hashlib
+import re
+
 import pytest
 
 from tests.framework import checks, tasks
@@ -185,11 +188,46 @@ def clone_without_zippy(scenario, name):
     return client
 
 
+def test_pointer_notice_instructions_work(pushed_repo):
+    """Case 11, the way the pointer itself says: run the commands quoted in its
+    first line, in order, and every document is back with nothing modified."""
+    late = clone_without_zippy(pushed_repo, "late")
+    notice = late.read("a.docx").split(b"\n", 1)[0].decode()
+    commands = re.findall(r"'git ([^']+)'", notice)
+    assert commands and commands[0] == "zippy install", notice
+    for command in commands:
+        late.run(*command.split())
+    checks.check_worktree(late)
+    checks.check_status_clean(late)
+
+
+@pytest.mark.parametrize("pushed_repo", [TWO_DOCS], indirect=True)
+def test_zippy_checkout_keeps_other_changes(pushed_repo):
+    """`git zippy install` in a clone made before it lists the pointer files;
+    `git zippy checkout` restores exactly those: a pointer edited by hand and
+    a staged new file are left as they are."""
+    late = clone_without_zippy(pushed_repo, "late")
+    no_zippy = {"GIT_CONFIG_GLOBAL": str(pushed_repo.root / "late-no-zippy.gitconfig")}
+    edited = late.read("b.docx") + b"my note\n"
+    late.write("b.docx", edited)
+    late.write("notes.txt", b"staged, not committed\n")
+    late.run("add", "notes.txt", env=no_zippy)               # done before installing
+    installed = late.run("zippy", "install").stdout
+    assert "a.docx" in installed and "git zippy checkout" in installed, installed
+    assert "b.docx" not in installed, installed
+    out = late.run("zippy", "checkout").stdout
+    assert "restored 1 of 1" in out, out
+    assert hashlib.sha256(late.read("a.docx")).hexdigest() == late.pointer("HEAD", "a.docx")["HASH"]
+    assert late.read("b.docx") == edited
+    assert "A  notes.txt" in late.git("status", "--short")
+    assert "restored" not in late.run("zippy", "checkout").stdout   # nothing left to do
+
+
 def test_clone_before_install(pushed_repo):
     """Case 11: someone clones without the extension (pointers in the working
     tree), installs it, and restores the documents the way the clean filter's
     error message says: remove them, check them out again. (The pointer's own
-    notice says `git checkout -- .`, which fails: test_known_gaps.py.)"""
+    notice: test_pointer_notice_instructions_work.)"""
     late = clone_without_zippy(pushed_repo, "late")
     late.run("zippy", "install")
     for path in late.documents("HEAD"):

@@ -17,6 +17,10 @@ git zippy - store zip-based documents (.docx, .odt, .epub) unpacked in git.
         Add or update the .gitattributes line for each pattern (see
         zippy_track.py); without patterns, list what is tracked.
     git zippy untrack PATTERN...
+    git zippy checkout [PATH...]
+        Replace files that still hold pointer text (a clone made before
+        zippy was installed) with their documents. Only files whose content
+        is exactly the index's pointer are touched.
     git zippy env           What is configured, found and missing.
     git zippy version
     git zippy verify [REV]  Every pointer at REV (HEAD) has its parts tree.
@@ -63,7 +67,13 @@ def _filter_cmd(python: str, script: str, arg: str = " %f") -> str:
 def install(args) -> int:
     local = "--local" in args
     force = "--force" in args
+    if "--python" in args and args.index("--python") + 1 >= len(args):
+        print("git zippy install --python: give the path of a Python interpreter", file=sys.stderr)
+        return 1
     python = args[args.index("--python") + 1] if "--python" in args else sys.executable
+    if not shutil.which(python):
+        print(f"git zippy install --python: {python} is not an executable file", file=sys.stderr)
+        return 1
     repo = _repo_dir()
     if local and not repo:
         print("git zippy install --local: not inside a git repository", file=sys.stderr)
@@ -96,8 +106,34 @@ def install(args) -> int:
         report = zippy_setup.setup_repo(repo, force)
         for k, v in report.items():
             print(f"  {k}: {v}")
+    if repo and _uses_zippy(repo):
+        import zippy_checkout
+        found = zippy_checkout.pointer_files(repo)
+        for line in zippy_checkout.report(found) if found else ():
+            print(f"  {line}")
     _warn_missing()
     return 0
+
+
+def checkout(args) -> int:
+    import zippy_checkout
+    repo = _repo_dir()
+    if not repo:
+        print("git zippy checkout: not inside a git repository", file=sys.stderr)
+        return 2
+    if not _git("config", "filter.zippy.process").stdout.strip() and \
+            not _git("config", "filter.zippy.smudge").stdout.strip():
+        print("git zippy checkout: the zippy filter is not configured; run 'git zippy install'",
+              file=sys.stderr)
+        return 1
+    found = zippy_checkout.pointer_files(repo, args, cwd=Path.cwd())
+    if not found:
+        print("no pointer files to restore")
+        return 0
+    status = zippy_checkout.checkout(repo, found)
+    left = set(zippy_checkout.pointer_files(repo, found))
+    print(f"restored {len(found) - len(left)} of {len(found)} document(s)")
+    return status or (1 if left else 0)
 
 
 def uninstall(args) -> int:
@@ -224,6 +260,8 @@ def main(argv) -> int:
         return track(args)
     if cmd == "untrack":
         return untrack(args)
+    if cmd == "checkout":
+        return checkout(args)
     if cmd in ("version", "--version"):
         print(f"git-zippy {VERSION}")
         return 0

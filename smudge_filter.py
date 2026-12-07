@@ -232,12 +232,9 @@ def recreate_docx(repo, ptr: "pointer_format.Pointer", path: str = "<unknown>"):
         raise ValueError(
             f"rebuild does not match the committed hash (expected {expected_hash}, "
             f"got {sha}, profile={ptr.profile})")
-    # Report the document by the name the user knows it by. The tree oid is
-    # in the log for anyone who needs it; on a corpus run a screen of hashes
-    # tells you nothing about which file just went past.
+    # In the log only (ZIPPY_LOG=info): a line per document on the terminal
+    # is noise for a checkout of thousands.
     logging.info(f"Smudged {path}: profile={ptr.profile}, tree={tree_oid}")
-    # Debug printout to console; stderr because stdout carries the document.
-    sys.stderr.write(f"[zippy smudge] {path}: profile={ptr.profile}\n")
     return docx_bytes
 
 
