@@ -26,14 +26,21 @@ Each parts tree sits at <first 2 hex>/<next 2 hex>/<its full oid>.
 LIFECYCLE
 
   post-commit   adds the parts trees of the pointers the commit added or
-                changed to the local container (one container commit).
-  pre-push      before a branch goes out: makes sure every pointer in the
-                pushed commits has its tree in the container, then pushes the
+  post-rewrite  changed to refs/zippy/local (also after amend and rebase).
+                That ref is never pushed or fetched: versions of branches
+                never pushed, amended and squashed commits stay on this
+                machine. It is a set, not a history: one parentless commit,
+                replaced on every change. It keeps the trees from gc until
+                they are published or no ref or reflog names their commits
+                any more (`git zippy prune`).
+  pre-push      before a branch goes out: adds the parts trees of the pushed
+                commits (and only those) to refs/zippy/parts, then pushes the
                 container. Only when that push is rejected (the remote
                 container moved) does it fetch, merge (union, never a
                 conflict) and push again. Only then does the branch go - so a
                 remote never has a pointer without its tree. If the container
-                cannot be pushed, the branch push is stopped.
+                cannot be pushed, the branch push is stopped. Trees now in the
+                container are dropped from refs/zippy/local.
   fetch         +refs/zippy/parts:refs/zippy-remotes/<remote>/parts (set up per
                 repository by zippy_setup.py). Fetching never overwrites the
                 local container; pre-push merges the two.
@@ -44,7 +51,11 @@ ref, so smudge finds trees committed elsewhere before any merge happens.
 COMMANDS (through git zippy, see zippy_cli.py)
 
     git zippy verify [<rev>]      every pointer at <rev> has its tree
-    git zippy sync [<remote>]     merge with and push to the remote
+    git zippy sync [<remote>]     publish the trees of commits already on the
+                                  remote (a push with --no-verify), merge
+                                  with and push to the remote
+    git zippy prune               drop from refs/zippy/local the trees no
+                                  branch, tag or reflog entry names any more
 """
 
 from __future__ import annotations
@@ -62,6 +73,8 @@ import pointer_format
 from utils.utils import repo_from_cwd
 
 REF = "refs/zippy/parts"
+LOCAL = "refs/zippy/local"            # committed here, not published yet: never pushed
+ZERO_OID = "0" * 40
 TRACKING = "refs/zippy-remotes/{remote}/parts"
 SYNC_ENV = "ZIPPY_PARTS_SYNC"         # set while the container itself is being pushed
 MAX_POINTER_BYTES = 1 << 20          # a pointer is a few KB; never read assets to find out
@@ -157,6 +170,63 @@ def _set_ref(repo, oid) -> None:
     repo.references.create(REF, oid, force=True)
 
 
+def _cas(repo, ref: str, new: Optional[str], old: Optional[str]) -> bool:
+    """Move `ref` from `old` to `new` only if it still is `old` (None: absent /
+    delete). Hooks of two git commands can run at once; neither may drop the
+    other's trees."""
+    args = ["-d", ref, old] if new is None else [ref, new, old or ZERO_OID]
+    r = subprocess.run(["git", "--git-dir", repo.path, "update-ref", "-m", "git-zippy", *args],
+                       capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def leaves(repo, tree: Optional[pygit2.Tree]) -> List[str]:
+    """The parts tree oids a container tree holds."""
+    if tree is None:
+        return []
+    return [leaf.name for ab in tree for cd in repo[ab.id] for leaf in repo[cd.id]]
+
+
+def local_trees(repo) -> List[str]:
+    c = _commit_at(repo, LOCAL)
+    return leaves(repo, c.tree) if c is not None else []
+
+
+def published(repo, oid: str) -> bool:
+    """In refs/zippy/parts or in a fetched remote container."""
+    c = _commit_at(repo, REF)
+    return (c is not None and contains(c.tree, oid)) or \
+        any(contains(t.tree, oid) for t in _tracking_commits(repo))
+
+
+def update_local(repo, add: Iterable[str] = (), keep=None, message: str = "zippy local") -> int:
+    """
+    refs/zippy/local := (its trees + `add`) minus published ones, minus those
+    `keep` rejects. One parentless commit, rebuilt from the set (it only holds
+    unpublished trees, so it stays small); compare-and-swap, retried if another
+    hook moved it. Returns how many trees it holds.
+    """
+    add = [o for o in add if o in repo]
+    for _ in range(PUSH_ATTEMPTS * 2):
+        cur = _commit_at(repo, LOCAL)
+        have = set(leaves(repo, cur.tree) if cur is not None else [])
+        want = {o for o in have | set(add)
+                if not published(repo, o) and (keep is None or keep(o))}
+        if want == have and cur is not None:
+            return len(want)
+        old = str(cur.id) if cur is not None else None
+        if not want:
+            if cur is None or _cas(repo, LOCAL, None, old):
+                return 0
+            continue
+        tree = with_trees(repo, None, want)
+        sig = _signature(repo)
+        commit = repo.create_commit(None, sig, sig, f"{message}\n", tree, [])
+        if _cas(repo, LOCAL, str(commit), old):
+            return len(want)
+    raise RuntimeError(f"could not update {LOCAL}: it kept changing")
+
+
 def _tracking_commits(repo) -> List[pygit2.Commit]:
     """Remote containers fetched into refs/zippy-remotes/*/parts, origin first."""
     refs = sorted((r for r in repo.references
@@ -165,11 +235,6 @@ def _tracking_commits(repo) -> List[pygit2.Commit]:
     return [c for c in (_commit_at(repo, r) for r in refs) if c is not None]
 
 
-def known(repo, oid: str) -> bool:
-    """In the local container or in a fetched remote one."""
-    c = _commit_at(repo, REF)
-    return (c is not None and contains(c.tree, oid)) or \
-        any(contains(t.tree, oid) for t in _tracking_commits(repo))
 
 
 def add(repo, oids: Iterable[str], message: str) -> int:
@@ -182,22 +247,25 @@ def add(repo, oids: Iterable[str], message: str) -> int:
             raise LookupError(f"parts tree {oid} is not in this repository")
         if obj.type != pygit2.GIT_OBJECT_TREE:
             raise TypeError(f"{oid} is a {obj.type_str}, not a parts tree")
-    head = _commit_at(repo, REF)
-    if head is None:
-        # First container in this clone: build on the fetched remote one, so
-        # the next push is a fast-forward rather than a merge of two histories.
-        tracked = _tracking_commits(repo)
-        head = tracked[0] if tracked else None
-    base = head.tree if head is not None else None
-    new_tree = with_trees(repo, base, oids)
-    if new_tree is None:
-        return 0
-    n = sum(1 for o in set(oids) if not contains(base, o))
-    sig = _signature(repo)
-    commit = repo.create_commit(None, sig, sig, f"{message}\n", new_tree,
-                                [head.id] if head is not None else [])
-    _set_ref(repo, commit)
-    return n
+    for _ in range(PUSH_ATTEMPTS * 2):
+        current = _commit_at(repo, REF)
+        head = current
+        if head is None:
+            # First container in this clone: build on the fetched remote one, so
+            # the next push is a fast-forward rather than a merge of two histories.
+            tracked = _tracking_commits(repo)
+            head = tracked[0] if tracked else None
+        base = head.tree if head is not None else None
+        new_tree = with_trees(repo, base, oids)
+        if new_tree is None:
+            return 0
+        n = sum(1 for o in set(oids) if not contains(base, o))
+        sig = _signature(repo)
+        commit = repo.create_commit(None, sig, sig, f"{message}\n", new_tree,
+                                    [head.id] if head is not None else [])
+        if _cas(repo, REF, str(commit), str(current.id) if current is not None else None):
+            return n
+    raise RuntimeError(f"could not update {REF}: it kept changing")
 
 
 def fetch_for_tree(repo, oid: str) -> bool:
@@ -270,20 +338,37 @@ def pointers_at(repo, tree: pygit2.Tree, prefix: str = "") -> Iterable[Tuple[str
 
 # --- hooks ------------------------------------------------------------------------------
 
+def keep_commits(repo, commits: Iterable[pygit2.Commit], message: str) -> None:
+    """Record the parts trees of these commits in refs/zippy/local (not
+    published: pre-push does that for the commits it pushes)."""
+    found = [pt for c in commits for pt in pointers_in_commit(repo, c)]
+    if not found:
+        return
+    for p, t in found:
+        if t not in repo:
+            log(f"{p}: parts tree {t} is missing; the document was not cleaned in this "
+                f"repository. Re-add it with 'git add --renormalize {p}'")
+    update_local(repo, [t for p, t in found], message=message)
+
+
 def post_commit() -> None:
     repo = repo_from_cwd()
     commit = repo.head.peel(pygit2.Commit)
-    found = pointers_in_commit(repo, commit)
-    if not found:
-        return
-    missing = [(p, t) for p, t in found if t not in repo]
-    for p, t in missing:
-        log(f"{p}: parts tree {t} is missing; the document was not cleaned in this "
-            f"repository. Re-add it with 'git add --renormalize {p}'")
-    n = add(repo, [t for p, t in found if t in repo],
-            f"zippy parts: {commit.id} ({len(found)} document(s))")
-    if n:
-        log(f"{n} parts tree(s) added to {REF}")
+    keep_commits(repo, [commit], f"zippy local: after commit {commit.id}")
+
+
+def post_rewrite(lines: Iterable[str]) -> None:
+    """After amend and rebase: `<old> <new> [extra]` per rewritten commit. A
+    rebase does not always run post-commit, so record the new commits here."""
+    repo = repo_from_cwd()
+    new = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] in repo:
+            obj = repo[parts[1]]
+            if obj.type == pygit2.GIT_OBJECT_COMMIT:
+                new.append(obj)
+    keep_commits(repo, new, f"zippy local: after rewrite of {len(new)} commit(s)")
 
 
 def _git(*args, env=None, check=True) -> subprocess.CompletedProcess:
@@ -312,6 +397,7 @@ def sync(repo, remote: str) -> None:
                     env={SYNC_ENV: "1"}, check=False)
         if push.returncode == 0:
             repo.references.create(track, mine.id, force=True)
+            update_local(repo, message="zippy local: after push")   # drop what is published
             return
         if not RACE.search(push.stderr):
             # Not someone else's push in between (LFS upload, permissions,
@@ -332,6 +418,7 @@ def sync(repo, remote: str) -> None:
             continue
         if theirs.id == mine.id or repo.descendant_of(theirs.id, mine.id):
             _set_ref(repo, theirs.id)                # the remote already has all of ours
+            update_local(repo, message="zippy local: after push")
             return
         if not repo.descendant_of(mine.id, theirs.id):
             merged = union(repo, mine.tree, theirs.tree)
@@ -387,27 +474,135 @@ def pre_push(remote: str, lines: Iterable[str]) -> None:
         # Trees committed here are already in by post-commit; trees that came
         # with a fetch are in the remote container, which sync merges if needed.
         # Anything else (hooks off, a commit made by plumbing) is added now.
-        extra = [t for t in found if not known(repo, t)]
-        n = add(repo, extra, f"zippy parts: before push to {remote}")
-        if n:
-            log(f"{n} parts tree(s) were missing from {REF} and have been added")
+        extra = [t for t in found if not published(repo, t)]
+        add(repo, extra, f"zippy parts: before push to {remote}")
     sync(repo, remote)
 
 
 # --- maintenance -------------------------------------------------------------------------
 
+def _remote_tips(repo, remote: Optional[str] = None) -> List[pygit2.Oid]:
+    prefix = f"refs/remotes/{remote}/" if remote else "refs/remotes/"
+    tips = []
+    for name in repo.references:
+        if name.startswith(prefix) and not name.endswith("/HEAD"):
+            try:
+                tips.append(repo.references[name].peel(pygit2.Commit).id)
+            except (ValueError, KeyError):
+                pass
+    return tips
+
+
+def _named_trees(repo, tips: Iterable[pygit2.Oid], wanted: set) -> set:
+    """Which of `wanted` the commits reachable from `tips` name (stops as soon
+    as all are found)."""
+    tips = list(tips)
+    found: set = set()
+    if not tips or not wanted:
+        return found
+    walker = repo.walk(tips[0], pygit2.GIT_SORT_NONE)
+    for t in tips[1:]:
+        walker.push(t)
+    for commit in walker:
+        for _, t in pointers_in_commit(repo, commit):
+            if t in wanted:
+                found.add(t)
+        if found == wanted:
+            break
+    return found
+
+
+def publish_remote_commits(repo, remote: str) -> int:
+    """Trees in refs/zippy/local whose commits are already on `remote` (pushed
+    with --no-verify, or by a tool that runs no hooks): add them to the
+    container, so the next container push publishes them."""
+    pending = set(local_trees(repo))
+    on_remote = _named_trees(repo, _remote_tips(repo, remote), pending)
+    return add(repo, sorted(on_remote), f"zippy parts: commits already on {remote}") if on_remote else 0
+
+
+def sync_command(repo, remote: str) -> None:
+    n = publish_remote_commits(repo, remote)
+    if n:
+        log(f"{n} parts tree(s) of commits already on {remote} added to {REF}")
+    sync(repo, remote)
+
+
+def prune(repo) -> Tuple[int, int]:
+    """Drop from refs/zippy/local the trees that no branch, tag, remote branch,
+    stash or reflog entry names any more (amended or rebased away, deleted
+    branches - after git has expired their reflog entries, so `git reflog`
+    recovery keeps its documents). Returns (kept, dropped)."""
+    pending = set(local_trees(repo))
+    if not pending:
+        return 0, 0
+    tips = set()
+    for name in list(repo.references) + ["HEAD"]:
+        try:
+            ref = repo.references[name] if name != "HEAD" else repo.lookup_reference("HEAD")
+        except (KeyError, ValueError):
+            continue
+        if name.startswith("refs/zippy"):
+            continue
+        try:
+            tips.add(ref.peel(pygit2.Commit).id)
+        except (ValueError, KeyError, pygit2.GitError):
+            pass
+        try:
+            for entry in ref.log():
+                for oid in (entry.oid_new, entry.oid_old):
+                    if oid in repo and repo[oid].type == pygit2.GIT_OBJECT_COMMIT:
+                        tips.add(oid)
+        except (KeyError, ValueError, pygit2.GitError):
+            pass
+    named = _named_trees(repo, tips, pending)
+    kept = update_local(repo, keep=lambda o: o in named, message="zippy local: prune")
+    return kept, len(pending) - kept
+
+
+NOT_PUBLISHED_HELP = """
+NOT PUBLISHED: the commit is on a remote branch, but these parts are only in
+this clone (refs/zippy/local). Nobody else can check these documents out.
+The branch was most likely pushed without zippy's pre-push hook: with
+'git push --no-verify', with hooks turned off (core.hooksPath), or by a tool
+that does not run hooks.
+To fix it, run in this clone:
+    git zippy sync origin      (or the remote the branch was pushed to)
+It publishes the parts of commits that are already on the remote. Then run
+'git zippy verify' again. Other clones that failed to check these documents
+out: 'git fetch', then 'git checkout HEAD -- <path>'."""
+
+
 def verify(repo, rev: str = "HEAD") -> int:
-    tree = repo.revparse_single(rev).peel(pygit2.Tree)
+    """Every pointer at `rev` has its parts tree, kept from gc: in the
+    container, or - while `rev` is on no remote branch - in refs/zippy/local."""
+    commit = repo.revparse_single(rev).peel(pygit2.Commit)
+    tree = commit.tree
     containers = [c.tree for c in [_commit_at(repo, REF)] + _tracking_commits(repo) if c is not None]
+    local = _commit_at(repo, LOCAL)
+    pushed = any(t == commit.id or repo.descendant_of(t, commit.id) for t in _remote_tips(repo))
     bad = 0
     total = 0
+    unpublished = 0
+    not_published = 0
     for path, t in pointers_at(repo, tree):
         total += 1
         if t not in repo:
             print(f"MISSING OBJECT  {path}  {t}")
             bad += 1
-        elif not any(contains(c, t) for c in containers):
+        elif any(contains(c, t) for c in containers):
+            continue
+        elif local is not None and contains(local.tree, t) and not pushed:
+            unpublished += 1
+        elif local is not None and contains(local.tree, t):
+            print(f"NOT PUBLISHED  {path}  {t}")
+            not_published += 1
+            bad += 1
+        else:
             print(f"NOT IN CONTAINER  {path}  {t}")
             bad += 1
-    print(f"{total} pointer(s) at {rev}: {total - bad} ok, {bad} problem(s)")
+    note = f", {unpublished} not pushed yet ({LOCAL})" if unpublished else ""
+    print(f"{total} pointer(s) at {rev}: {total - bad} ok{note}, {bad} problem(s)")
+    if not_published:
+        print(NOT_PUBLISHED_HELP)
     return 1 if bad else 0

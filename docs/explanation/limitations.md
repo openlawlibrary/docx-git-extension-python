@@ -8,10 +8,6 @@ The parts container is shared by all branches and holds every version, so the fi
 
 Later fetches bring only what is new. The cost matters most for CI and for one-off checkouts of large repositories. Fetching parts trees one by one, on demand, is one option being considered.
 
-## Unpushed versions are published
-
-`post-commit` adds every commit's parts to the shared container, and `pre-push` pushes the whole container. So the content of commits that never reach the remote, such as local branches, amended commits and squashed work-in-progress, is pushed as well. A separate local-only container for unpushed versions has been designed but not built.
-
 ## A committed document can't be removed from history yet
 
 Rewriting branch history (for example with `git filter-repo`) doesn't remove a document's parts: they remain in the container, which every clone fetches. Every container commit since the document was added holds it, and other clones would add it back on their next push. A `git zippy forget` command is planned. Until then, treat any document you commit as permanent.

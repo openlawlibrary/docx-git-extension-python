@@ -112,9 +112,9 @@ Prints, one item per line:
 Inside a repository, also:
 
 - each tracked pattern, `ok` or which attributes are missing
-- the state of the `post-commit` and `pre-push` hooks
+- the state of the `post-commit`, `post-rewrite` and `pre-push` hooks
 - for each remote, whether the container fetch refspec is present
-- the number of parts trees in `refs/zippy/parts` and each `refs/zippy-remotes/<remote>/parts`
+- the number of parts trees in `refs/zippy/parts`, `refs/zippy/local` and each `refs/zippy-remotes/<remote>/parts`
 
 ## verify
 
@@ -127,9 +127,10 @@ Checks every pointer in the tree of `REV` (default `HEAD`). For each problem it 
 | Line | Meaning |
 |---|---|
 | `MISSING OBJECT  <path>  <tree>` | The parts tree is not in the object store. |
-| `NOT IN CONTAINER  <path>  <tree>` | The tree exists, but neither the local container nor a remote's container holds it. |
+| `NOT IN CONTAINER  <path>  <tree>` | The tree exists, but neither the container, a remote's container nor `refs/zippy/local` holds it. |
+| `NOT PUBLISHED  <path>  <tree>` | `REV` is on a remote branch, but its tree is only in `refs/zippy/local`: it was pushed without the hooks, usually with `git push --no-verify`. `verify` then prints a note with the likely causes and the fix, `git zippy sync <remote>`. |
 
-Ends with `N pointer(s) at REV: X ok, Y problem(s)`. Exit status 0 when there are no problems.
+A tree only in `refs/zippy/local` is fine while `REV` is on no remote branch: it is a version not pushed yet. Ends with `N pointer(s) at REV: X ok, Y problem(s)`, with `, Z not pushed yet (refs/zippy/local)` when there are such trees. Exit status 0 when there are no problems.
 
 `verify` doesn't detect tracked documents committed as plain files (without zippygit).
 
@@ -139,7 +140,15 @@ Ends with `N pointer(s) at REV: X ok, Y problem(s)`. Exit status 0 when there ar
 git zippy sync [REMOTE]
 ```
 
-Pushes `refs/zippy/parts` to `REMOTE` (default `origin`). If the remote's container has moved, fetches it, merges the two (a union; it can't conflict) and pushes again, up to 3 attempts. The `pre-push` hook runs the same steps.
+First adds to `refs/zippy/parts` the trees in `refs/zippy/local` whose commits are already on `REMOTE`'s branches (pushed with `--no-verify`, or by a tool that runs no hooks). Then pushes `refs/zippy/parts` to `REMOTE` (default `origin`). If the remote's container has moved, fetches it, merges the two (a union; it can't conflict) and pushes again, up to 3 attempts. The `pre-push` hook runs the same push steps.
+
+## prune
+
+```
+git zippy prune
+```
+
+Drops from `refs/zippy/local` the parts trees that no branch, tag, remote branch, stash or reflog entry names any more: versions amended or rebased away, and deleted branches, once git has expired their reflog entries. Prints how many were dropped and kept. Dropped trees are removed by the next `git gc` (after `gc.pruneExpire`, two weeks by default).
 
 ## version
 
@@ -153,10 +162,12 @@ Prints `git-zippy <version>`. `--version` is an alias.
 
 ```
 git zippy hook post-commit
+git zippy hook post-rewrite amend|rebase
 git zippy hook pre-push REMOTE URL
 ```
 
 Called by the hooks zippygit installs; not meant to be run by hand.
 
-- `post-commit` adds the parts trees of the documents the commit changed to `refs/zippy/parts`.
-- `pre-push` reads the refs being pushed from standard input. It refuses the push if a pushed pointer names a parts tree this repository doesn't have, adds any trees missing from the container, then pushes the container as `sync` does. If the container push fails, the hook fails, so git doesn't push the branch.
+- `post-commit` adds the parts trees of the documents the commit changed to `refs/zippy/local`.
+- `post-rewrite` does the same for the new commits of an amend or rebase (`<old> <new>` per commit on standard input), which don't always run `post-commit`.
+- `pre-push` reads the refs being pushed from standard input. It refuses the push if a pushed pointer names a parts tree this repository doesn't have, adds the trees of the pushed commits to `refs/zippy/parts`, then pushes the container as `sync` does, and drops the published trees from `refs/zippy/local`. If the container push fails, the hook fails, so git doesn't push the branch.

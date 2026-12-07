@@ -24,8 +24,12 @@ git zippy - store zip-based documents (.docx, .odt, .epub) unpacked in git.
     git zippy env           What is configured, found and missing.
     git zippy version
     git zippy verify [REV]  Every pointer at REV (HEAD) has its parts tree.
-    git zippy sync [REMOTE] Merge with and push the remote parts container.
-    git zippy hook post-commit | pre-push REMOTE URL   (called by the hooks)
+    git zippy sync [REMOTE] Publish the parts trees of commits already on REMOTE
+                            (a push that skipped the hooks), merge with and push
+                            the remote parts container.
+    git zippy prune         Drop from refs/zippy/local (versions not pushed yet)
+                            those no branch, tag or reflog entry names any more.
+    git zippy hook post-commit | post-rewrite | pre-push REMOTE URL   (called by the hooks)
 
 Documents opt in through .gitattributes, best written by `git zippy track`:
 
@@ -201,12 +205,12 @@ def env(_args) -> int:
     hdir = zippy_setup.hooks_dir(repo)
     for name in zippy_setup.HOOK_NAMES:
         state = zippy_setup.classify_hook(hdir / name) if hdir else "core.hooksPath is set"
-        print(f"hook {name:<11} {state}")
+        print(f"hook {name:<12} {state}")
     for remote in _git("remote", cwd=repo).stdout.split():
         specs = _git("config", "--get-all", f"remote.{remote}.fetch", cwd=repo).stdout.split()
         has = any(parts_container.REF in s for s in specs)
         print(f"fetch {remote:<10} {'container refspec present' if has else 'container refspec MISSING'}")
-    for ref in (parts_container.REF,) + tuple(
+    for ref in (parts_container.REF, parts_container.LOCAL) + tuple(
             r for r in _git("for-each-ref", "--format=%(refname)", "refs/zippy-remotes/", cwd=repo).stdout.split()):
         n = _git("ls-tree", "-r", "-d", "--name-only", ref, cwd=repo)
         count = sum(1 for l in n.stdout.splitlines() if l.count("/") == 2) if n.returncode == 0 else None
@@ -270,10 +274,17 @@ def main(argv) -> int:
         if cmd == "verify":
             return parts_container.verify(parts_container.repo_from_cwd(), args[0] if args else "HEAD")
         if cmd == "sync":
-            parts_container.sync(parts_container.repo_from_cwd(), args[0] if args else "origin")
+            parts_container.sync_command(parts_container.repo_from_cwd(), args[0] if args else "origin")
+            return 0
+        if cmd == "prune":
+            kept, dropped = parts_container.prune(parts_container.repo_from_cwd())
+            print(f"{parts_container.LOCAL}: {dropped} parts tree(s) dropped, {kept} kept")
             return 0
         if cmd == "hook" and args[:1] == ["post-commit"]:
             parts_container.post_commit()
+            return 0
+        if cmd == "hook" and args[:1] == ["post-rewrite"]:
+            parts_container.post_rewrite(sys.stdin.read().splitlines())
             return 0
         if cmd == "hook" and args[:1] == ["pre-push"]:
             parts_container.pre_push(args[1] if len(args) > 1 else "origin", sys.stdin.read().splitlines())

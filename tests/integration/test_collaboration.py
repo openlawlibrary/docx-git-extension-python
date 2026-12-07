@@ -175,7 +175,11 @@ def test_push_without_hooks_is_caught_and_repaired(pushed_repo):
     assert proc.returncode != 0, "checking out a pointer without its parts tree must fail"
     assert "new.docx" in proc.stderr, proc.stderr
     assert not (pushed_repo.client_dir / "broken" / "new.docx").exists()
+    report = p.run("zippy", "verify", check=False)
+    assert report.returncode != 0 and "NOT PUBLISHED  new.docx" in report.stdout, report.stdout
+    assert "--no-verify" in report.stdout and "git zippy sync" in report.stdout, report.stdout
     tasks.sync(p)
+    checks.check_verify(p)
     checks.check_fresh_clone(pushed_repo)
 
 

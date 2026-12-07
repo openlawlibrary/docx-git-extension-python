@@ -138,9 +138,7 @@ Commit:
 git commit -m "Add meeting notes"
 ```
 
-```
-[zippy] 1 parts tree(s) added to refs/zippy/parts
-```
+The commit records the unpacked document in `refs/zippy/local`, which keeps it on your machine until you push.
 
 ## Look inside the stored document
 
@@ -196,7 +194,7 @@ git commit -m "Raise the budget"
 git push origin main
 ```
 
-The push sends two things: your branch, and `refs/zippy/parts`, which keeps the unpacked documents reachable.
+The push sends two things: your branch, and `refs/zippy/parts`, which keeps the unpacked documents of the pushed commits reachable.
 
 ## Clone it as a colleague
 

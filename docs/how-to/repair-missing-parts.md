@@ -22,17 +22,22 @@ checks every pointer at `HEAD`. To check another commit or branch, name it: `git
 |---|---|
 | `N pointer(s) at HEAD: N ok, 0 problem(s)` | Every document at `HEAD` can be rebuilt here. |
 | `MISSING OBJECT  <path>  <tree>` | This clone doesn't have the parts. |
+| `NOT PUBLISHED  <path>  <tree>` | The commit is on a remote branch, but its parts are only in this clone. The branch was pushed without zippy's `pre-push` hook. |
 | `NOT IN CONTAINER  <path>  <tree>` | The parts are here, but neither this clone's container nor a fetched remote container holds them. |
 
 ## On the machine that pushed the document
 
-The parts exist only there. Push them:
+The parts exist only there. `verify` on this machine reports `NOT PUBLISHED`, followed by a note on the likely cause. The usual cause is `git push --no-verify`. Hooks turned off with `core.hooksPath`, or a tool that pushes without running hooks, have the same effect.
+
+Publish the parts:
 
 ```bash
 git zippy sync origin
 ```
 
-`verify` on this machine reports no problem, because the parts are local. Run `sync` anyway when someone else reports the failure.
+Use the remote the branch was pushed to. `sync` adds the parts of every commit already on that remote to `refs/zippy/parts` and pushes it. Then run `git zippy verify` again.
+
+`verify` reads your copies of the remote branches (`refs/remotes/*`). Run `git fetch` first if the branch was pushed from another clone.
 
 ## On every other clone
 
@@ -61,7 +66,7 @@ git status --short
    git zippy verify
    ```
 
-2. If the problem remains and your branch has unpushed commits, push normally. The `pre-push` hook adds any parts the pushed commits need.
+2. If the problem remains and your branch has unpushed commits, push normally. The `pre-push` hook publishes the parts the pushed commits need.
 
    ```bash
    git push

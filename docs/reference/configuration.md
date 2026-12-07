@@ -51,6 +51,7 @@ Each repository gets these on its first filter run:
 | Ref | Content |
 |---|---|
 | `refs/zippy/parts` | The parts container: a commit whose tree holds every parts tree at `<2 hex>/<2 hex>/<tree id>`. Pushed by the `pre-push` hook. |
+| `refs/zippy/local` | Parts trees of commits not pushed yet, in the same layout: one commit with no parent, replaced on every change. Never pushed or fetched. |
 | `refs/zippy-remotes/<remote>/parts` | A remote's container, as last fetched. |
 
 ## Hooks
@@ -58,6 +59,7 @@ Each repository gets these on its first filter run:
 | Hook | Runs |
 |---|---|
 | `post-commit` | `git-zippy hook post-commit`, then git-lfs's `post-commit` if git-lfs is installed |
+| `post-rewrite` | `git-zippy hook post-rewrite` (git-lfs has none) |
 | `pre-push` | `git-zippy hook pre-push`, then git-lfs's `pre-push` |
 
 Hooks call the launcher by its absolute path. A hook written by something other than zippygit or git-lfs is left alone, and `install` says what to add to it. When `core.hooksPath` is set, `git zippy env` reports that instead of the hook state.

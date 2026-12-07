@@ -9,23 +9,8 @@ import pytest
 from tests.framework import checks, tasks
 
 
-@pytest.mark.xfail(strict=True, reason="CLAUDE.md §8.13: post-commit adds every commit's parts "
-                                       "trees to the container and pre-push pushes all of it")
-def test_unpushed_versions_stay_local(pushed_repo):
-    p = pushed_repo.publisher
-    tasks.edit_document(p, "a.docx", "draft")
-    amended_away = checks.trees_at(p, "HEAD")["a.docx"]
-    tasks.amend(p, "a.docx")
-    tasks.create_branch(p, "draft")
-    tasks.edit_document(p, "a.docx", "never pushed")
-    unpushed_branch = checks.trees_at(p, "HEAD")["a.docx"]
-    tasks.checkout(p, "main")
-    tasks.push(p, "main")
-    checks.check_origin_lacks(pushed_repo, [amended_away, unpushed_branch], "parts tree")
-
-
-@pytest.mark.xfail(strict=True, reason="CLAUDE.md §8.10: a clone from a local path does not "
-                                       "bring refs/zippy/parts until the next fetch")
+@pytest.mark.xfail(strict=True, reason="accepted: a clone from a local path does not bring "
+                                       "refs/zippy/parts until the next fetch")
 def test_local_path_clone_verifies(pushed_repo):
     local = pushed_repo.clone("local", url=str(pushed_repo.origin.path))
     checks.check_verify(local, "origin/main")

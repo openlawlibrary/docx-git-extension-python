@@ -23,11 +23,19 @@ The container only grows. Two containers merge by taking the union of their entr
 
 zippygit's hooks do the bookkeeping:
 
-- **post-commit** adds the trees of the documents a commit changed.
-- **pre-push** checks that every pointer being pushed has its tree, then pushes the container *before* the branch. If someone else pushed a container in the meantime, it fetches theirs, merges, and retries. If the container can't be pushed, the branch push stops too, so a remote never has pointers it can't resolve.
+- **post-commit** (and **post-rewrite**, after an amend or rebase) records the trees of the documents a commit changed in a second ref, `refs/zippy/local`. That ref is never pushed or fetched: it only keeps the trees from git's garbage collection until they are published.
+- **pre-push** checks that every pointer being pushed has its tree, adds the trees of the commits being pushed (and only those) to the container, then pushes the container *before* the branch. Afterwards it drops the published trees from `refs/zippy/local`. If someone else pushed a container in the meantime, it fetches theirs, merges, and retries. If the container can't be pushed, the branch push stops too, so a remote never has pointers it can't resolve.
 - **fetch** stores each remote's container at `refs/zippy-remotes/<remote>/parts`, and checkout fetches it on demand when a tree is missing.
 
-This ordering is the reason not to use `git push --no-verify` with documents: it skips the container push, and others then get pointers without parts.
+This ordering is the reason not to use `git push --no-verify` with documents: it skips the container push, and others then get pointers without parts. `git zippy sync` repairs that afterwards.
+
+## Unpushed versions stay on your machine
+
+Only the parts of commits you push reach the remote. Versions on branches you never push, commits you amended, and work-in-progress you squashed stay in `refs/zippy/local`.
+
+`refs/zippy/local` is a set, not a history: one commit with no parent, replaced whenever a tree is added or removed. Branches play no part in it. You can commit on one branch, switch, commit on another, and push either one first; each push publishes only its own commits' trees. Because it is never merged, it can't conflict. Updates use compare-and-swap, so two git commands running at once can't lose each other's trees.
+
+A tree leaves `refs/zippy/local` when it is published, or when `git zippy prune` finds that no branch, tag or reflog entry names a commit that uses it any more. So a deleted branch's documents can still be recovered with `git reflog` until git expires the reflog entry.
 
 ## Why the push isn't "sparse"
 
@@ -45,4 +53,4 @@ Fetching has the same issue, and only the server can fix it. A self-hosted git s
 
 ## What it costs
 
-Because the container is shared by all branches and holds every version, a fresh clone downloads every version of every document, except LFS parts. Later fetches bring only what is new. [About known limitations](limitations.md) covers this and the related issue that unpushed versions are published.
+Because the container is shared by all branches and holds every version, a fresh clone downloads every version of every document, except LFS parts. Later fetches bring only what is new. [About known limitations](limitations.md) covers this.

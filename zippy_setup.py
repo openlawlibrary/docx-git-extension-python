@@ -7,9 +7,10 @@ zippy_setup.py - per-repository setup, done once, automatically.
 up here the first time the clean or smudge filter runs in it - so a plain
 `git clone` is enough, with no extra step per clone:
 
-  * hooks: post-commit (adds parts trees to the container) and pre-push
-    (pushes the container before the branch), each followed by git-lfs's own
-    hook so LFS keeps working;
+  * hooks: post-commit and post-rewrite (keep the parts trees of new commits
+    in refs/zippy/local) and pre-push (publishes the pushed commits' trees in
+    the container and pushes it before the branch); post-commit and pre-push
+    are followed by git-lfs's own hook so LFS keeps working;
   * fetch refspec per remote: +refs/zippy/parts:refs/zippy-remotes/<remote>/parts;
   * zippy.setup = <SETUP_VERSION> in the repository config, so the work is
     done once - and redone, hooks included, when SETUP_VERSION changes. Bump
@@ -36,11 +37,11 @@ from typing import Dict, Optional
 
 import parts_container
 
-SETUP_VERSION = "2"     # 2: hooks call the launcher instead of python + zippy_cli.py
+SETUP_VERSION = "3"     # 2: hooks call the launcher; 3: post-rewrite, refs/zippy/local
 MARKER = "# git-zippy hook"
 EXT_DIR = Path(__file__).resolve().parent
 LAUNCHER = EXT_DIR / "git-zippy"
-HOOK_NAMES = ("post-commit", "pre-push")
+HOOK_NAMES = ("post-commit", "post-rewrite", "pre-push")
 REFSPEC = "+{ref}:refs/zippy-remotes/{remote}/parts"
 
 
@@ -55,7 +56,7 @@ def _q(s) -> str:
 def hook_command(name: str) -> str:
     # `sh <launcher>`, not the launcher alone: copying the extension (e.g. from
     # a Windows drive into WSL) can drop the executable bit.
-    return f"sh {_q(LAUNCHER)} hook {name}" + (' "$@"' if name == "pre-push" else "")
+    return f"sh {_q(LAUNCHER)} hook {name}" + (' "$@"' if name in ("pre-push", "post-rewrite") else "")
 
 
 def hook_text(name: str) -> str:
@@ -64,6 +65,10 @@ def hook_text(name: str) -> str:
         return (f"#!/bin/sh\n{MARKER} (post-commit): git zippy, then git-lfs\n"
                 f"{run}\n"
                 f"command -v git-lfs >/dev/null 2>&1 && git lfs post-commit \"$@\"\n"
+                f"exit 0\n")
+    if name == "post-rewrite":                    # git-lfs has none; stdin: <old> <new> per commit
+        return (f"#!/bin/sh\n{MARKER} (post-rewrite): git zippy\n"
+                f"{run} \"$@\"\n"
                 f"exit 0\n")
     # pre-push: both need the same refs on stdin; a failure in either stops the push
     return (f"#!/bin/sh\n{MARKER} (pre-push): git zippy, then git-lfs\n"

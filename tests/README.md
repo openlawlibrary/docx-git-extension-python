@@ -54,8 +54,8 @@ tests/
     test_install.py        `git zippy install` sets up the current repository only if it uses
                            zippy (conftest also fails the run if it changes the extension's
                            own checkout or the repository pytest was started in)
-    test_known_gaps.py     strict xfails for known problems (CLAUDE.md §4 fetch size, §8.10,
-                           §8.13)
+    test_known_gaps.py     strict xfails for known problems (CLAUDE.md §4 fetch size, local-path
+                           clone)
   perf/
     bench_filter.py        not a test: single-file vs long-running filter timings
                            (python tests/perf/bench_filter.py --corpus DIR)
@@ -133,7 +133,7 @@ def test_something(pushed_repo):
 | 11 | Clone round trip over file://: push, clone, install, fetch, checkout tip and history | `test_collaboration::test_clone_before_install`; `checks.check_fresh_clone` everywhere; the pointer's own instructions: `test_known_gaps::test_pointer_notice_instructions_work` (fails) |
 | 12 | Odd filenames: spaces, .lock, report.docx beside report.odt | `test_roundtrip::test_odd_filenames` |
 | 13 | Renaming | `test_branches::test_rename_keeps_content_and_history` |
-| 13 | Committing but not pushing | `test_history::test_commit_without_push`; what a later push sends: `test_known_gaps::test_unpushed_versions_stay_local` (fails) |
+| 13 | Committing but not pushing | `test_history::test_commit_without_push`; what a later push sends: `test_local_ref::test_unpushed_versions_stay_local` |
 | 14 | Clean clone | `test_roundtrip::test_clean_clone` |
 | 15 | Deleting a document and adding it again | `test_branches::test_delete_and_add_again` |
 | 16 | Adding another extension | `test_roundtrip::test_adding_another_extension` |
