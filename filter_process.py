@@ -303,6 +303,7 @@ class Filter:
         self.pool_kind = _pool_kind()
         self.delayed: Dict[str, concurrent.futures.Future] = {}   # pathname -> rebuild
         self.ready: Dict[str, concurrent.futures.Future] = {}     # announced to git
+        self.failed: Dict[str, concurrent.futures.Future] = {}    # announced last
         self.can_delay = False
         self.delay_min = _env_int("ZIPPY_DELAY_MIN", DELAY_MIN_BYTES)
         self.results = Results(self.repo.path)
@@ -437,13 +438,27 @@ class Filter:
 
     def list_available(self) -> None:
         """Paths whose rebuild is finished: blocks until at least one is, and
-        answers with an empty list once nothing is delayed any more."""
+        answers with an empty list once nothing is delayed any more.
+
+        Failed rebuilds are announced last, once every other one is handed
+        over: git dies at the first delayed blob that fails, so a document
+        announced after it would never be written."""
         done: List[str] = []
-        if self.delayed:
+        while self.delayed and not done:
             concurrent.futures.wait(self.delayed.values(),
                                     return_when=concurrent.futures.FIRST_COMPLETED)
-            done = [p for p, f in self.delayed.items() if f.done()]
-            for p in done:
+            for p, f in list(self.delayed.items()):
+                if f.done():
+                    if f.exception() is None:
+                        done.append(p)
+                    else:
+                        self.failed[p] = self.delayed.pop(p)
+        if not done and not self.delayed:
+            done = list(self.failed)
+            self.ready.update(self.failed)
+            self.failed.clear()
+        for p in done:
+            if p in self.delayed:
                 self.ready[p] = self.delayed.pop(p)
         self.w.text(*(f"pathname={p}" for p in done))
         self.w.flush_pkt()
