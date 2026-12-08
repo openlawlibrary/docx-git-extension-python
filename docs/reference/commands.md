@@ -88,11 +88,11 @@ Removes the `filter=zippy` line for each pattern from `.gitattributes`. Committe
 git zippy checkout [PATH...]
 ```
 
-Replaces files that still hold pointer text with the documents they describe, like `git lfs checkout`. Use it in a clone made before zippygit was installed.
+Replaces files that still hold pointer text with the documents they describe, like `git lfs checkout`. Use it after a checkout that reported documents it could not rebuild, once the cause is fixed, or in a clone made before zippygit was installed.
 
 It picks the files that `.gitattributes` gives `filter=zippy` and whose content is exactly the pointer in the index, deletes them and checks them out again, so the smudge filter rebuilds each one. Files you changed, including a pointer edited by hand, and your staged changes are left alone. Without paths it checks the whole repository; paths are relative to the current folder, as in git.
 
-Prints `restored N of M document(s)`, or `no pointer files to restore`. Exit status 1 if a document could not be rebuilt (git prints why) or the zippy filter is not configured.
+Prints `restored N of M document(s)`, or `no pointer files to restore`. Exit status 1 if a document could not be rebuilt (the filter prints why) or the zippy filter is not configured.
 
 ## env
 
@@ -129,8 +129,9 @@ Checks every pointer in the tree of `REV` (default `HEAD`). For each problem it 
 | `MISSING OBJECT  <path>  <tree>` | The parts tree is not in the object store. |
 | `NOT IN CONTAINER  <path>  <tree>` | The tree exists, but neither the container, a remote's container, `refs/zippy/local` nor `refs/zippy/staged` holds it. |
 | `NOT PUBLISHED  <path>  <tree>` | `REV` is on a remote branch, but its tree is only in `refs/zippy/local`: it was pushed without the hooks, usually with `git push --no-verify`. `verify` then prints a note with the likely causes and the fix, `git zippy sync <remote>`. |
+| `POINTER TEXT  <path>` | Only without `REV`: the working-tree file holds its pointer text instead of the document. A checkout could not rebuild it, or the clone was made before zippygit was installed. Fix: [`git zippy checkout`](#checkout). |
 
-A tree only in `refs/zippy/local` is fine while `REV` is on no remote branch: it is a version not pushed yet. Ends with `N pointer(s) at REV: X ok, Y problem(s)`, with `, Z not pushed yet (refs/zippy/local)` when there are such trees. Exit status 0 when there are no problems.
+A tree only in `refs/zippy/local` is fine while `REV` is on no remote branch: it is a version not pushed yet. Ends with `N pointer(s) at REV: X ok, Y problem(s)`, with `, Z not pushed yet (refs/zippy/local)` when there are such trees. Exit status 0 when there are no problems, so CI can run `git zippy verify` after a checkout.
 
 `verify` doesn't detect tracked documents committed as plain files (without zippygit).
 

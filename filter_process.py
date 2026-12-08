@@ -21,10 +21,18 @@ parts, default 64 KiB) and ZIPPY_DELAY_MEMORY (bytes, default 256 MiB) are
 for tests and measurements. Only documents whose parts tree is already here
 are delayed, and only if they are large enough (see Filter._worth_delaying).
 
-Errors are per file: the reply is status=error and git reports that path
-(and, with filter.zippy.required, fails it) - the same outcome as a
-single-file filter exiting 1. A reply's content is built completely before the
-first byte of it is sent, so git never receives half a document or pointer.
+Errors are per file, and one file never stops the others:
+- a clean that fails answers status=error; git fails that path (and, with
+  filter.zippy.required, the command), as a single-file filter exiting 1.
+  Nothing is staged then, which is the safe outcome for `git add`.
+- a smudge that fails answers success with the pointer text itself. git
+  would die at the first failed file and leave the command half done (files
+  written, HEAD and index not updated), so instead every other document is
+  written and git finishes. The failed paths are reported together when git
+  closes the filter (smudge_filter.failure_report); `git zippy checkout`
+  rebuilds them once the cause is fixed.
+A reply's content is built completely before the first byte of it is sent, so
+git never receives half a document or pointer.
 
 stdout carries the protocol. fd 1 is moved to a private descriptor at start-up
 and fd 1 itself then points at stderr, so a stray print() or a subprocess that
@@ -303,7 +311,8 @@ class Filter:
         self.pool_kind = _pool_kind()
         self.delayed: Dict[str, concurrent.futures.Future] = {}   # pathname -> rebuild
         self.ready: Dict[str, concurrent.futures.Future] = {}     # announced to git
-        self.failed: Dict[str, concurrent.futures.Future] = {}    # announced last
+        self.pointers: Dict[str, bytes] = {}       # delayed path -> its pointer, for a failure
+        self.failures: List[tuple] = []            # (path, error) of smudges that failed
         self.can_delay = False
         self.delay_min = _env_int("ZIPPY_DELAY_MIN", DELAY_MIN_BYTES)
         self.results = Results(self.repo.path)
@@ -374,6 +383,8 @@ class Filter:
                 self.pool.shutdown(cancel_futures=True)
             self.results.close()
             clean_filter.record_new_trees(self.repo)     # once per git command
+            if self.failures:
+                sys.stderr.write(smudge_filter.failure_report(self.failures))
 
     def clean(self, path: str, data: bytes) -> None:
         try:
@@ -387,10 +398,11 @@ class Filter:
     def smudge(self, path: str, data: bytes, can_delay: bool) -> None:
         if path in self.ready:                   # git collecting a delayed blob
             fut = self.ready.pop(path)
+            pointer = self.pointers.pop(path)
             try:
                 out = self.results.take(fut.result())
             except Exception as e:
-                self._error("smudge", path, e)
+                self._smudge_failed(path, pointer, e)
                 return
             self._success(out)
             return
@@ -406,14 +418,21 @@ class Filter:
                                                      self.results)
             else:
                 self.delayed[path] = self.pool.submit(_thread_smudge, self.results, path, data)
+            self.pointers[path] = data
             self._status("delayed")
             return
         try:
             out = smudge_filter.smudge_bytes(self.repo, path, data)
         except Exception as e:
-            self._error("smudge", path, e)
+            self._smudge_failed(path, data, e)
             return
         self._success(out)
+
+    def _smudge_failed(self, path: str, pointer: bytes, e: BaseException) -> None:
+        """Write the pointer text and go on; reported when git closes us."""
+        logging.error(f"{path}: {e}\n{traceback.format_exc()}")
+        self.failures.append((path, e))
+        self._success(pointer)
 
     def _worth_delaying(self, data: bytes) -> bool:
         """Rebuild this document in a thread? Only a pointer whose parts tree
@@ -438,27 +457,14 @@ class Filter:
 
     def list_available(self) -> None:
         """Paths whose rebuild is finished: blocks until at least one is, and
-        answers with an empty list once nothing is delayed any more.
-
-        Failed rebuilds are announced last, once every other one is handed
-        over: git dies at the first delayed blob that fails, so a document
-        announced after it would never be written."""
+        answers with an empty list once nothing is delayed any more. A failed
+        rebuild is handed over like any other (as its pointer text)."""
         done: List[str] = []
-        while self.delayed and not done:
+        if self.delayed:
             concurrent.futures.wait(self.delayed.values(),
                                     return_when=concurrent.futures.FIRST_COMPLETED)
-            for p, f in list(self.delayed.items()):
-                if f.done():
-                    if f.exception() is None:
-                        done.append(p)
-                    else:
-                        self.failed[p] = self.delayed.pop(p)
-        if not done and not self.delayed:
-            done = list(self.failed)
-            self.ready.update(self.failed)
-            self.failed.clear()
-        for p in done:
-            if p in self.delayed:
+            done = [p for p, f in self.delayed.items() if f.done()]
+            for p in done:
                 self.ready[p] = self.delayed.pop(p)
         self.w.text(*(f"pathname={p}" for p in done))
         self.w.flush_pkt()

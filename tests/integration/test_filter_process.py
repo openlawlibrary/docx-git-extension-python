@@ -73,29 +73,45 @@ def test_many_documents(pushed_repo, filter_mode):
     checks.check_fresh_clone(pushed_repo)
 
 
-@pytest.mark.parametrize("pushed_repo", [{"documents": {"a.docx": "with_image", "b.docx": "text"},
-                                          "lfs": True}], indirect=True)
-def test_failed_document_is_not_written(pushed_repo, filter_mode):
-    """2. A document that cannot be rebuilt (its image is in neither the local
-    LFS store nor a reachable origin) gets no file at all, and git exits
-    non-zero naming the path. Whether git goes on to the other document is
-    git's choice: with delayed checkout it does; without, git stops at the
-    first failed file on git 2.34 (a.docx sorts first), so b.docx need only
-    be right if it is there."""
+FAILING = {"a.docx": "with_image", "b.docx": "text", "c.docx": "with_image", "d.docx": "text"}
+
+
+@pytest.mark.parametrize("pushed_repo", [{"documents": FAILING, "lfs": True}], indirect=True)
+def test_failed_documents_do_not_stop_the_others(pushed_repo, filter_mode):
+    """2. Documents that cannot be rebuilt (their images are in neither the
+    local LFS store nor a reachable origin) hold their pointer text; every
+    other document is written, the git command finishes (HEAD and index
+    updated, status clean), the failures are reported together, and `git
+    zippy checkout` rebuilds them once the cause is fixed."""
     p = pushed_repo.publisher
+    main = p.current_branch()
+    tasks.create_branch(p, "edited")
+    for path in FAILING:
+        tasks.edit_document(p, path)
+    edited = tasks.commit(p, "edit all")
+    expected = {path: p.read(path) for path in FAILING}
+    tasks.checkout(p, main)
     shutil.rmtree(p.path / ".git" / "lfs" / "objects")
-    expected_b = p.read("b.docx")
-    (p.path / "a.docx").unlink()
-    (p.path / "b.docx").unlink()
     with checks.offline(p):
-        proc = p.run("checkout", "--", ".", check=False)
-    assert proc.returncode != 0
-    assert "a.docx" in proc.stderr, proc.stderr
-    assert not (p.path / "a.docx").exists()
-    if filter_mode in DELAYED:
-        assert p.read("b.docx") == expected_b
-    elif (p.path / "b.docx").exists():
-        assert p.read("b.docx") == expected_b
+        proc = p.run("switch", "-q", "edited", check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert p.head() == edited and p.current_branch() == "edited"
+    for path in ("b.docx", "d.docx"):
+        assert p.read(path) == expected[path], path
+    for path in ("a.docx", "c.docx"):
+        assert p.read(path) == p.pointer_text("HEAD", path), path
+        assert path in proc.stderr, proc.stderr
+    assert "git zippy checkout" in proc.stderr, proc.stderr
+    if filter_mode != "single":                 # one process per document there
+        assert "2 document(s) could not be rebuilt" in proc.stderr, proc.stderr
+    checks.check_status_clean(p)
+    report = p.run("zippy", "verify", check=False)
+    assert report.returncode != 0 and "POINTER TEXT  a.docx" in report.stdout, report.stdout
+
+    p.run("zippy", "checkout")                  # online again: LFS fetches the images
+    assert {path: p.read(path) for path in FAILING} == expected
+    checks.check_status_clean(p)
+    p.run("zippy", "verify")                    # no REV: the working tree too
 
 
 @pytest.mark.parametrize("pushed_repo", [{"documents": {"a.docx": "with_image"}}], indirect=True)

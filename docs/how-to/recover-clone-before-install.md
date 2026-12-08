@@ -22,4 +22,4 @@ This guide is for a repository you cloned on a machine where zippygit wasn't ins
    git status --short
    ```
 
-> **Note:** Pointers committed with an older zippygit say to run `git checkout -- .`. That fails with `clean filter 'zippy' failed`, because git first tries to store the pointer text as a document. Use `git zippy checkout`.
+> **Note:** Pointers committed with an older zippygit say to run `git checkout -- .`. That does nothing here: git sees no change in the files. Use `git zippy checkout`.

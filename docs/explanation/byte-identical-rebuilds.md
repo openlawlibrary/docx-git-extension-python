@@ -36,7 +36,9 @@ If even that fails, the part gets the closest model plus a **residual**: a patch
 
 ## The final check
 
-Every pointer carries the SHA-256 of the original document. Smudge computes the hash of what it rebuilt and, if it doesn't match, writes no file and fails the checkout. A wrong document is never written silently.
+Every pointer carries the SHA-256 of the original document. Smudge computes the hash of what it rebuilt and, if it doesn't match, writes the pointer text instead of a document. A wrong document is never written.
+
+A document that can't be rebuilt, for this or any other reason (parts missing, offline), doesn't stop the rest: git finishes the checkout, every other document is written, and when git is done zippygit lists the documents that hold pointer text, with the reason. `git zippy checkout` rebuilds them once the cause is fixed, and `git zippy verify` reports them until then.
 
 ## Consequence: clean must be deterministic
 

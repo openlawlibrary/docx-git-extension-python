@@ -50,7 +50,8 @@ tests/
                            clone before install, container overwritten on the origin
     test_history.py        amend, rebase, cherry-pick, merge, reset, force-push, gc, history
     test_filter_process.py the long-running filter in every mode (delayed, spilled, serial,
-                           single-file filters); a failed document gets no file
+                           single-file filters); a failed document holds its
+                           pointer text and doesn't stop the others
     test_install.py        `git zippy install` sets up the current repository only if it uses
                            zippy (conftest also fails the run if it changes the extension's
                            own checkout or the repository pytest was started in)

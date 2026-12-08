@@ -810,6 +810,14 @@ def kept_pointer(repo, path: str, doc_hash: str, lfs_extensions) -> Optional[str
         return None                                  # anything odd: the full clean decides
 
 
+def _is_index_pointer(repo, rel_path: str, data: bytes) -> bool:
+    """`data` is byte for byte the stage-0 index blob of `rel_path`."""
+    try:
+        return repo.index[rel_path].id == pygit2.hash(data)
+    except (KeyError, ValueError, pygit2.GitError):
+        return False
+
+
 class CleanRefused(Exception):
     """A document clean will not store; the message is for the user."""
 
@@ -832,18 +840,21 @@ def clean_bytes(repo, path: str, docx_bytes: bytes) -> bytes:
     # `PROFILE original` pointer to a tree holding an empty .zippy/original.
 
     if pointer_format.is_pointer(docx_bytes):
-        # The worktree holds a pointer rather than a document, so a checkout
-        # wrote the stored bytes straight to disk - the smudge filter was not
-        # configured, or it failed and filter.zippy.required was not set.
-        # Cleaning this would store a pointer to a pointer; the document is not
-        # here to be stored. Say so, because the generic "not a zip file" sends
-        # people to inspect a document that was never the problem.
+        # The worktree holds pointer text rather than a document: a smudge
+        # that failed (it writes the pointer instead), or a clone made before
+        # zippy was installed. When it is exactly the pointer the index has
+        # for this path, nothing changed: give it back, so unrelated git
+        # commands that re-check the file (status, add of another file) work.
+        # Any other pointer text - edited, copied to a new path, conflicted -
+        # would store a pointer to a pointer, so it is refused.
+        if _is_index_pointer(repo, rel_path, docx_bytes):
+            logging.info(f"{rel_path}: holds the index's pointer text, kept as it is")
+            return docx_bytes
         logging.error(f"{path}: worktree file is a pointer, not a document")
         raise CleanRefused(
-            f"{path} contains pointer text, not a document."
-            f"  A checkout wrote the pointer to disk, which means the smudge filter"
-            f"  did not run.\nRestore the files that still hold pointers with:\n"
-            f"      git zippy checkout\n"
+            f"{path} contains pointer text, not a document, and it is not the"
+            f" pointer stored for this path.\nRestore the files that still hold"
+            f" their own pointers with:\n      git zippy checkout\n"
             f"or this one alone: rm -f {path} && git checkout -- {path}")
 
     # Which parts go to LFS is a property of the document's path, set in

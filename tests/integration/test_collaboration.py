@@ -4,6 +4,7 @@ whatever reaches the origin must check out for everyone.
 """
 
 import hashlib
+import os
 import re
 
 import pytest
@@ -165,22 +166,26 @@ def test_one_char_edit_fetch_size(pushed_repo):
 
 def test_push_without_hooks_is_caught_and_repaired(pushed_repo):
     """A push that skips the hooks (--no-verify) leaves pointers on the origin
-    whose parts trees are not there. A fresh clone must fail loudly rather than
-    write a wrong or empty document; `git zippy sync` from the clone that has
-    the trees repairs the origin."""
+    whose parts trees are not there. A fresh clone must not write a wrong or
+    empty document: it finishes, the document holds its pointer text and is
+    reported. `git zippy sync` from the clone that has the trees repairs the
+    origin, and `git zippy checkout` then rebuilds the document."""
     p = pushed_repo.publisher
     tasks.add_documents(p, {"new.docx": "small"}, "added, pushed without hooks", seed=9)
     p.run("push", "-q", "--no-verify", "origin", "main")
     proc = GitRepo(pushed_repo.client_dir).run("clone", "-q", pushed_repo.url, "broken", check=False)
-    assert proc.returncode != 0, "checking out a pointer without its parts tree must fail"
-    assert "new.docx" in proc.stderr, proc.stderr
-    assert not (pushed_repo.client_dir / "broken" / "new.docx").exists()
+    assert proc.returncode == 0, proc.stderr
+    assert "new.docx" in proc.stderr and "git zippy checkout" in proc.stderr, proc.stderr
+    broken = GitRepo(pushed_repo.client_dir / "broken")
+    assert broken.read("new.docx") == broken.pointer_text("HEAD", "new.docx")
     report = p.run("zippy", "verify", check=False)
     assert report.returncode != 0 and "NOT PUBLISHED  new.docx" in report.stdout, report.stdout
     assert "--no-verify" in report.stdout and "git zippy sync" in report.stdout, report.stdout
     tasks.sync(p)
     checks.check_verify(p)
     checks.check_fresh_clone(pushed_repo)
+    broken.run("zippy", "checkout")
+    assert broken.read("new.docx") == p.read("new.docx")
 
 
 def clone_without_zippy(scenario, name):
@@ -225,6 +230,23 @@ def test_zippy_checkout_keeps_other_changes(pushed_repo):
     assert late.read("b.docx") == edited
     assert "A  notes.txt" in late.git("status", "--short")
     assert "restored" not in late.run("zippy", "checkout").stdout   # nothing left to do
+
+
+def test_pointer_text_is_kept_only_when_unchanged(pushed_repo):
+    """Files that still hold their pointer text don't break other commands:
+    after a touch, `git add -A` and `git status` run clean on them and get the
+    same pointer back. A pointer edited by hand is still refused."""
+    late = clone_without_zippy(pushed_repo, "late")
+    late.run("zippy", "install")
+    for path in late.documents("HEAD"):
+        os.utime(late.path / path, (1_000_000_000, 1_000_000_000))
+    late.write("notes.txt", b"new\n")
+    late.run("add", "-A")
+    assert late.git("status", "--short") == "A  notes.txt"
+    doc = late.documents("HEAD")[0]
+    late.write(doc, late.read(doc) + b"my note\n")
+    proc = late.run("add", doc, check=False)
+    assert proc.returncode != 0 and "not the pointer stored" in proc.stderr, proc.stderr
 
 
 def test_clone_before_install(pushed_repo):

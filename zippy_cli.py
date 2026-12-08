@@ -18,12 +18,13 @@ git zippy - store zip-based documents (.docx, .odt, .epub) unpacked in git.
         zippy_track.py); without patterns, list what is tracked.
     git zippy untrack PATTERN...
     git zippy checkout [PATH...]
-        Replace files that still hold pointer text (a clone made before
-        zippy was installed) with their documents. Only files whose content
+        Replace files that still hold pointer text (a rebuild that failed,
+        or a clone made before zippy was installed) with their documents. Only files whose content
         is exactly the index's pointer are touched.
     git zippy env           What is configured, found and missing.
     git zippy version
-    git zippy verify [REV]  Every pointer at REV (HEAD) has its parts tree.
+    git zippy verify [REV]  Every pointer at REV (HEAD) has its parts tree; without
+                            REV, no document in the working tree holds pointer text.
     git zippy sync [REMOTE] Publish the parts trees of commits already on REMOTE
                             (a push that skipped the hooks), merge with and push
                             the remote parts container.
@@ -138,6 +139,22 @@ def checkout(args) -> int:
     left = set(zippy_checkout.pointer_files(repo, found))
     print(f"restored {len(found) - len(left)} of {len(found)} document(s)")
     return status or (1 if left else 0)
+
+
+def worktree_pointers() -> int:
+    """`verify` without REV also checks the working tree: documents that hold
+    their pointer text (a rebuild failed, or a clone made before install)."""
+    import zippy_checkout
+    repo = _repo_dir()
+    if not repo:
+        return 0
+    found = zippy_checkout.pointer_files(repo)
+    for path in found:
+        print(f"POINTER TEXT  {path}")
+    if found:
+        print(f"{len(found)} document(s) in the working tree hold pointer text; "
+              f"restore them with: git zippy checkout")
+    return 1 if found else 0
 
 
 def uninstall(args) -> int:
@@ -272,7 +289,8 @@ def main(argv) -> int:
     import parts_container
     try:
         if cmd == "verify":
-            return parts_container.verify(parts_container.repo_from_cwd(), args[0] if args else "HEAD")
+            status = parts_container.verify(parts_container.repo_from_cwd(), args[0] if args else "HEAD")
+            return worktree_pointers() or status if not args else status
         if cmd == "sync":
             parts_container.sync_command(parts_container.repo_from_cwd(), args[0] if args else "origin")
             return 0

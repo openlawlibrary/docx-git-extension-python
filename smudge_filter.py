@@ -6,6 +6,12 @@ Reads the pointer (pointer_format.py), reads the parts tree it names into
 memory, recompresses every entry with the profile the pointer records for it
 (the PROFILE line, or the entry's own profile=) and refuses the result unless
 its SHA-256 matches the pointer's HASH.
+
+A document that can't be rebuilt (missing parts, a HASH mismatch, an unknown
+pointer version) is never written wrong and never stops the git command: the
+filter hands git the pointer text instead and reports the path (main below,
+and filter_process.py for the whole command at once). `git zippy checkout`
+replaces such files once the cause is fixed.
 """
 from __future__ import annotations
 from pathlib import Path
@@ -261,6 +267,22 @@ def smudge_bytes(repo, path: str, data: bytes) -> bytes:
     return recreate_docx(repo, ptr, path)
 
 
+def failure_report(failures) -> str:
+    """What the filter prints once git is done: every document that could not
+    be rebuilt and holds its pointer text instead, and what to do about it.
+    `failures` is a list of (path, exception); detail is in zippy_smudge.log."""
+    lines = [f"[zippy] {len(failures)} document(s) could not be rebuilt; "
+             f"they hold their pointer text for now:"]
+    for path, e in failures:
+        reason = (str(e).strip().splitlines() or [type(e).__name__])[0]
+        if len(reason) > 200:
+            reason = reason[:197] + "..."
+        lines.append(f"[zippy]     {path}: {reason}")
+    lines.append("[zippy]   Fix the cause (often: fetch, or go online for LFS), then run: "
+                 "git zippy checkout")
+    return "\n".join(lines) + "\n"
+
+
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else "<unknown>"
     data = sys.stdin.buffer.read()
@@ -273,12 +295,12 @@ def main():
         out = smudge_bytes(repo, path, data)
     except Exception as e:
         logging.exception(f"Unhandled exception: {e}")
-        # Fail loudly. Exiting 0 with nothing on stdout makes git write a 0-byte
-        # document; exiting non-zero makes git abort the checkout and write no
-        # file at all, which is the only honest outcome when the bytes we would
-        # produce are not the bytes that were committed.
-        sys.stderr.write(f"smudge_filter.py: failed to recreate {path}: {e}\n")
-        sys.exit(1)
+        # Never fail toward git: it would stop the whole checkout at this file
+        # and leave it half done. Write the pointer text instead - never a
+        # wrong document - and say so; `git zippy checkout` rebuilds it later.
+        # (One process per document here, so the report is per document.)
+        sys.stderr.write(failure_report([(path, e)]))
+        out = data
     sys.stdout.buffer.write(out)
 
 

@@ -2,13 +2,15 @@
 
 This guide shows you how to fix documents that can't be checked out because their unpacked parts never reached the remote. That usually follows a `git push --no-verify`, or a push from a machine where zippygit's hooks weren't installed.
 
-You'll see it as a failed checkout, clone or pull:
+You'll see it after a checkout, clone or pull. The command finishes, but the document holds its pointer text, and zippygit says so at the end:
 
 ```
-fatal: notes.docx: smudge filter zippy failed
+[zippy] 1 document(s) could not be rebuilt; they hold their pointer text for now:
+[zippy]     notes.docx: parts tree 3f2a... is not in this repository (...), nor in the remote parts container. ...
+[zippy]   Fix the cause (often: fetch, or go online for LFS), then run: git zippy checkout
 ```
 
-or as `git zippy verify` reporting a problem.
+`git zippy verify` reports the same.
 
 ## Find the problem
 
@@ -21,6 +23,7 @@ checks every pointer at `HEAD`. To check another commit or branch, name it: `git
 | Output | Meaning |
 |---|---|
 | `N pointer(s) at HEAD: N ok, 0 problem(s)` | Every document at `HEAD` can be rebuilt here. |
+| `POINTER TEXT  <path>` | The file holds pointer text: its checkout failed. Fixed by the steps below. |
 | `MISSING OBJECT  <path>  <tree>` | This clone doesn't have the parts. |
 | `NOT PUBLISHED  <path>  <tree>` | The commit is on a remote branch, but its parts are only in this clone. The branch was pushed without zippy's `pre-push` hook. |
 | `NOT IN CONTAINER  <path>  <tree>` | The parts are here, but neither this clone's container nor a fetched remote container holds them. |
@@ -41,14 +44,14 @@ Use the remote the branch was pushed to. `sync` adds the parts of every commit a
 
 ## On every other clone
 
-Fetch the container, then restore the files the failed checkout left out:
+Fetch the container, then rebuild the files that hold pointer text:
 
 ```bash
 git fetch
-git reset --hard
+git zippy checkout
 ```
 
-> **Caution:** `git reset --hard` discards uncommitted changes. In a clone with work of your own, restore only the affected document instead: `git checkout HEAD -- <path>`.
+Only those files are touched; your other changes are kept.
 
 Then check:
 

@@ -3,11 +3,11 @@
 zippy_checkout.py - `git zippy checkout [PATH...]`: replace pointer files in
 the working tree with the documents they describe.
 
-A clone made before zippy was installed has pointers on disk instead of
-documents (git wrote the blobs as they are, with no smudge filter). After
-`git zippy install`, `git checkout -- .` does not fix that: the files' stat
-data still matches the index, and where git looks closer it runs clean on the
-pointer text, which clean refuses. Like `git lfs checkout`, this command:
+Files hold pointer text instead of documents when a rebuild failed (smudge
+writes the pointer and reports it; see smudge_filter.py), or in a clone made
+before zippy was installed (git wrote the blobs as they are). `git checkout
+-- .` does not fix that: the files' stat data still matches the index, so git
+doesn't look at them again. Like `git lfs checkout`, this command:
 
 - picks the files with filter=zippy whose content is exactly the pointer the
   index holds (`git hash-object --no-filters` equals the index's blob), so a
@@ -83,7 +83,7 @@ def checkout(top, paths: Sequence[str]) -> int:
 def report(paths: Sequence[str], limit: int = 10) -> List[str]:
     """What `git zippy install` prints when it finds pointer files."""
     lines = [f"{len(paths)} file(s) here still hold pointer text instead of the document "
-             f"(checked out before zippy was installed):"]
+             f"(a rebuild failed, or checked out before zippy was installed):"]
     lines += [f"    {p}" for p in paths[:limit]]
     if len(paths) > limit:
         lines.append(f"    ... and {len(paths) - limit} more")
